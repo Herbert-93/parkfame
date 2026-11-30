@@ -19,6 +19,7 @@ class AppState extends ChangeNotifier {
   final api = ApiService();
   Map<String, dynamic>? me;
   Lot? lot;
+  List<Lot> allLots = []; // every lot this account may work in (admins can have several)
 
   List<ParkSession> _serverParked = [];
   List<ParkSession> _serverHistory = [];
@@ -35,6 +36,7 @@ class AppState extends ChangeNotifier {
   String get name => (me?['name'] ?? '') as String;
   String get email => (me?['email'] ?? '') as String;
   String get role => (me?['role'] ?? '') as String;
+  bool get isAdmin => role == 'admin'; // admin accounts can also work as attendants, and are the only ones who can back-date
   int get pendingCount => pending.length;
   List<String> get rejected => rejectedMsgs.values.toList();
 
@@ -45,7 +47,7 @@ class AppState extends ChangeNotifier {
   // ---- what the screens show: server data + things still waiting on this phone -------------------------------
   List<ParkSession> get _localCheckIns => [
         for (final o in pending)
-          if (o.type == 'checkin' && lot != null && !_serverParked.any((s) => s.id == o.sessionId)) _localSession(o),
+          if (o.type == 'checkin' && lot != null && o.data['lotId'] == lot!.id && !_serverParked.any((s) => s.id == o.sessionId)) _localSession(o),
       ];
 
   List<ParkSession> get parked {
@@ -92,6 +94,7 @@ class AppState extends ChangeNotifier {
       hasPhoto: true,
       rates: lot!.rates,
       pending: true,
+      parkingType: (d['parkingType'] ?? 'standard') as String,
     );
   }
 
@@ -124,7 +127,8 @@ class AppState extends ChangeNotifier {
       }
       final lots = lotsJson.map((e) => Lot.fromJson(Map<String, dynamic>.from(e as Map))).toList();
       if (lots.isEmpty) throw ApiException('No parking lot is assigned to your account. Ask your admin.');
-      lot = lots.firstWhere((l) => l.id == me?['lotId'], orElse: () => lots.first);
+      allLots = lots;
+      lot = lots.firstWhere((l) => l.id == (lot?.id ?? me?['lotId']), orElse: () => lots.first);
 
       await _loadQueue();
       await _loadCache();
@@ -201,6 +205,7 @@ class AppState extends ChangeNotifier {
         plateSource: d['plateSource'] as String,
         detectedPlate: d['detectedPlate'] as String?,
         entryAt: d['entryAt'] == null ? null : DateTime.parse(d['entryAt'] as String),
+        parkingType: (d['parkingType'] ?? 'standard') as String,
         clientId: op.id,
         capturedAt: DateTime.parse(d['capturedAt'] as String),
       );
@@ -260,6 +265,7 @@ class AppState extends ChangeNotifier {
     required String plateSource,
     String? detectedPlate,
     DateTime? entryAt,
+    String parkingType = 'standard',
   }) async {
     final op = PendingOp(newClientId(), 'checkin', {
       'plate': plate,
@@ -269,7 +275,8 @@ class AppState extends ChangeNotifier {
       'ownerPhone': (ownerPhone ?? '').isEmpty ? null : ownerPhone,
       'plateSource': plateSource,
       'detectedPlate': detectedPlate,
-      'entryAt': entryAt?.toUtc().toIso8601String(),
+      'entryAt': isAdmin ? entryAt?.toUtc().toIso8601String() : null, // only admin accounts can back-date
+      'parkingType': parkingType,
       'capturedAt': DateTime.now().toUtc().toIso8601String(),
     });
     await LocalStore.writeBytes(_photoName(op), photo);
@@ -291,7 +298,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// A price quote that needs no internet.
-  Quote localQuote(ParkSession s) => calcQuote(s.entryAt, DateTime.now(), s.size, s.rates ?? lot!.rates);
+  Quote localQuote(ParkSession s) => calcQuote(s.entryAt, DateTime.now(), s.size, s.rates ?? lot!.rates, parkingType: s.parkingType);
 
   /// Checks a car out. With a connection it is recorded straight away; without one the amount is worked out
   /// on the phone and the check-out is sent later with the real time.
@@ -309,7 +316,7 @@ class AppState extends ChangeNotifier {
       }
     }
     final now = DateTime.now();
-    final q = calcQuote(s.entryAt, now, s.size, s.rates ?? lot!.rates);
+    final q = calcQuote(s.entryAt, now, s.size, s.rates ?? lot!.rates, parkingType: s.parkingType);
     pending.add(PendingOp(newClientId(), 'checkout', {
       'sessionId': s.id,
       'plate': s.plate,
@@ -334,10 +341,21 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  /// Admins can work in any lot they manage; attendants only ever have their own.
+  Future<void> selectLot(Lot l) async {
+    if (!isAdmin || l.id == lot?.id) return;
+    lot = l;
+    _serverParked = [];
+    _serverHistory = [];
+    notifyListeners();
+    await refresh();
+  }
+
   void reset() {
     _timer?.cancel();
     me = null;
     lot = null;
+    allLots = [];
     _serverParked = [];
     _serverHistory = [];
     pending = [];
