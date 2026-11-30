@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
-import { api, calcFee, Lot, money, Rates as RatesT, Size, SIZES, usePoll } from '../lib';
+import { api, calcFee, DAY_PARKING_FLAT, FIXED_RATES, Lot, money, Rates as RatesT, Size, SIZES, usePoll } from '../lib';
 import { useAuth } from '../auth';
 
 const blank = (): Omit<Lot, 'id'> => ({
   name: '', address: '', capacity: 50, active: true,
   rates: {
-    currency: 'UGX', blockHours: 12, graceMinutes: 10, overstayHours: 6, bikeLongStayDays: 7, bikeLongStayBlockHours: 24,
+    currency: 'UGX', blockHours: 12, graceMinutes: 10, overstayHours: 6, bikeLongStayDays: 30, bikeLongStayBlockHours: 24,
     sizes: {
-      motorcycle: { label: 'Motorcycle', ratePerBlock: 2000 },
-      small: { label: 'Small car', ratePerBlock: 5000 },
-      medium: { label: 'Medium / Saloon', ratePerBlock: 7000 },
-      large: { label: 'SUV / Van', ratePerBlock: 10000 },
+      motorcycle: { label: 'Motorcycle', ratePerBlock: 1000 },
+      small: { label: 'Small car', ratePerBlock: 2000 },
+      medium: { label: 'Medium / Saloon', ratePerBlock: 2000 },
+      large: { label: 'SUV / Van', ratePerBlock: 2000 },
       truck: { label: 'Truck / Bus', ratePerBlock: 20000 },
     },
   },
@@ -56,7 +56,7 @@ export default function Rates() {
     setBusy(false);
   };
 
-  const hours = previewSize === 'motorcycle' ? [1, 12, 18, 19, 24, 168, 174, 175, 198, 199, 240, 336] : [1, 6, 12, 18, 19, 24, 30, 31, 48];
+  const hours = [1, 6, 12, 18, 19, 24, 30, 31, 48, 720, 726, 727, 750, 751];
 
   return (
     <>
@@ -82,21 +82,22 @@ export default function Rates() {
           </div>
           <div className="row2">
             <label>Late-pickup window (hours)<input className="input" type="number" min={0} step={0.5} value={draft.rates.overstayHours ?? 6} onChange={(e) => setRates((r) => { r.overstayHours = +e.target.value; })} /></label>
-            <label>Bike long-stay after (days, 0 = off)<input className="input" type="number" min={0} value={draft.rates.bikeLongStayDays ?? 7} onChange={(e) => setRates((r) => { r.bikeLongStayDays = +e.target.value; })} /></label>
+            <label>Long-stay after (days) - fixed<input className="input" type="number" value={30} disabled /></label>
           </div>
           <div className="row2">
-            <label>Bike long-stay block (hours)<input className="input" type="number" min={1} value={draft.rates.bikeLongStayBlockHours ?? 24} onChange={(e) => setRates((r) => { r.bikeLongStayBlockHours = +e.target.value; })} /></label>
+            <label>Long-stay block (hours) - fixed<input className="input" type="number" value={24} disabled /></label>
             <span />
           </div>
-          <p className="muted small-t">Each block is charged again, but only after the late-pickup window. With 12-hour blocks and a 6-hour window: up to 18h = 1×, up to 30h = 2×, up to 42h = 3× … Bikes parked longer than the long-stay days are then billed per long-stay block (same bike rate).</p>
+          <p className="muted small-t">Each block is charged again, but only after the late-pickup window. With 12-hour blocks and a 6-hour window: up to 18h = 1×, up to 30h = 2×, up to 42h = 3× … Any vehicle parked longer than 30 days is then billed per 24 hours instead of per 12 hours (same rate per block).</p>
 
           <h3>Rate per block (UGX)</h3>
           {SIZES.map((s) => (
             <div className="row2" key={s}>
               <label>Name<input className="input" value={draft.rates.sizes[s].label} onChange={(e) => setRates((r) => { r.sizes[s].label = e.target.value; })} /></label>
-              <label>Amount<input className="input" type="number" min={0} step={500} value={draft.rates.sizes[s].ratePerBlock} onChange={(e) => setRates((r) => { r.sizes[s].ratePerBlock = +e.target.value; })} /></label>
+              <label>Amount{FIXED_RATES[s] !== undefined && ' (fixed)'}<input className="input" type="number" min={0} step={500} disabled={FIXED_RATES[s] !== undefined} value={FIXED_RATES[s] ?? draft.rates.sizes[s].ratePerBlock} onChange={(e) => setRates((r) => { r.sizes[s].ratePerBlock = +e.target.value; })} /></label>
             </div>
           ))}
+          <p className="muted small-t">Bikes are fixed at UGX 1,000 and cars at UGX 2,000 per block. Day parking is a flat {money(DAY_PARKING_FLAT)} for any vehicle.</p>
           <button className="btn primary" onClick={save}>Save lot &amp; rates</button>
           {isMain && selected !== 'new' && <button className="btn small" disabled={busy} onClick={remove}>Delete this lot</button>}
           {msg && <div className={msg.startsWith('Saved') ? 'ok' : 'alert'}>{msg}</div>}
