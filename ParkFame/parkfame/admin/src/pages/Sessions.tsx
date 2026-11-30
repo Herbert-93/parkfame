@@ -28,7 +28,7 @@ export default function Sessions() {
 
   const run = async (fn: () => Promise<unknown>) => { setActErr(''); try { await fn(); await reload(); } catch (e: any) { setActErr(e.message); } };
   const checkOut = (s: Session) => {
-    const f = calcFee(new Date(s.entryAt).getTime(), Date.now(), s.size, s.rates);
+    const f = calcFee(new Date(s.entryAt).getTime(), Date.now(), s.size, s.rates, s.parkingType);
     if (window.confirm(`Check out ${s.plate} and record ${money(f.amount)} cash?`)) run(() => api(`/api/sessions/${s.id}/check-out`, { method: 'POST' }));
   };
   const del = (s: Session) => { if (window.confirm(`Delete the record of ${s.plate}? This cannot be undone.`)) run(() => api(`/api/sessions/${s.id}`, { method: 'DELETE' })); };
@@ -65,10 +65,10 @@ export default function Sessions() {
           </tr></thead>
           <tbody>
             {rows?.filter((s) => !manualOnly || s.plateSource === 'manual').map((s) => {
-              const live = s.status === 'parked' ? calcFee(new Date(s.entryAt).getTime(), now, s.size, s.rates) : null;
+              const live = s.status === 'parked' ? calcFee(new Date(s.entryAt).getTime(), now, s.size, s.rates, s.parkingType) : null;
               return (
                 <tr key={s.id}>
-                  <td><span className="plate">{s.plate}</span>{s.plateSource === 'manual' && <span className="pill amber" title={s.detectedPlate ? `Scanner read: ${s.detectedPlate}` : 'Scanner could not read the plate'}>MANUAL</span>}{s.backdated && <span className="pill grey" title="Already parked before it was logged in the app">BACK-DATED</span>}</td>
+                  <td><span className="plate">{s.plate}</span>{s.parkingType === 'day' && <span className="pill amber" title="Flat day-parking fee">DAY</span>}{s.plateSource === 'manual' && <span className="pill amber" title={s.detectedPlate ? `Scanner read: ${s.detectedPlate}` : 'Scanner could not read the plate'}>MANUAL</span>}{s.backdated && <span className="pill grey" title="Already parked before it was logged in the app">BACK-DATED</span>}</td>
                   <td>{s.rates.sizes[s.size]?.label ?? s.size}</td>
                   <td>{s.lotName}</td>
                   <td>{fmtDateTime(s.entryAt)}</td>
