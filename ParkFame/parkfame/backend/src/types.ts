@@ -1,6 +1,10 @@
 export type VehicleSize = 'motorcycle' | 'small' | 'medium' | 'large' | 'truck';
 export const VEHICLE_SIZES: VehicleSize[] = ['motorcycle', 'small', 'medium', 'large', 'truck'];
 
+/** standard = billed per block; day = flat day-parking fee */
+export type ParkingType = 'standard' | 'day';
+export const PARKING_TYPES: ParkingType[] = ['standard', 'day'];
+
 export interface SizeRate { label: string; ratePerBlock: number }
 export interface RateConfig {
   currency: 'UGX';
