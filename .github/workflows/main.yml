@@ -41,6 +41,14 @@ jobs:
           }
           EOF
 
+      - name: Apply the ParkFame "P" app icon
+        working-directory: app
+        run: |
+          cp -r lib/assets ./assets
+          cp lib/flutter_launcher_icons.yaml ./flutter_launcher_icons.yaml
+          flutter pub add --dev flutter_launcher_icons
+          dart run flutter_launcher_icons
+
       - name: Build release APK
         working-directory: app
         run: >
