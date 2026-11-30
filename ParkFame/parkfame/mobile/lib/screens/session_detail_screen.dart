@@ -114,7 +114,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final q = _quote;
-    final nextIn = q == null ? null : q.nextIncreaseAt.difference(DateTime.now());
+    final nextIn = q?.nextIncreaseAt?.difference(DateTime.now());
     return Scaffold(
       appBar: AppBar(title: Text(parked ? 'Check out' : 'Receipt')),
       body: ListView(padding: const EdgeInsets.fromLTRB(20, 8, 20, 40), children: [
@@ -124,6 +124,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
           ClipRRect(borderRadius: BorderRadius.circular(20), child: Image.memory(base64Decode(_photo!), height: 190, width: double.infinity, fit: BoxFit.cover)),
         const SizedBox(height: 16),
         _row('Vehicle', s.sizeLabel),
+        if (s.isDayParking) _row('Parking', 'Day parking (flat fee)'),
         _row('Checked in', timeText(s.entryAt)),
         if (s.exitAt != null) _row('Checked out', timeText(s.exitAt!)),
         if (s.ownerName != null) _row('Owner', s.ownerName!),
