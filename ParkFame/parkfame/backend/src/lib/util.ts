@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import { Timestamp } from 'firebase-admin/firestore';
 import { db } from '../firebase';
+import { applyFixedRates } from '../billing';
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -28,5 +29,6 @@ export function serialize(data: any): any {
 
 export function sessionDto(doc: FirebaseFirestore.DocumentSnapshot) {
   const { photoThumb, ...rest } = doc.data() as any;
-  return serialize({ id: doc.id, ...rest, hasPhoto: !!photoThumb });
+  const rates = rest.rates ? applyFixedRates(rest.rates) : rest.rates;
+  return serialize({ id: doc.id, ...rest, rates, parkingType: rest.parkingType ?? 'standard', hasPhoto: !!photoThumb });
 }
