@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../app_state.dart';
+import '../models.dart';
 import '../theme.dart';
 
 class AccountScreen extends StatelessWidget {
@@ -46,9 +47,9 @@ class AccountScreen extends StatelessWidget {
         Center(child: Text(s.name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
         Center(child: Text(s.email, style: const TextStyle(color: Brand.muted))),
         const SizedBox(height: 26),
-        _tile(Icons.place_rounded, 'Parking lot', s.lot?.name ?? '-'),
+        if (s.isAdmin && s.allLots.length > 1) _lotPicker(s) else _tile(Icons.place_rounded, 'Parking lot', s.lot?.name ?? '-'),
         _tile(Icons.badge_rounded, 'Role', s.role),
-        _tile(Icons.timer_rounded, 'Billing', 'Every ${s.lot?.rates.blockHours ?? 12} hours'),
+        _tile(Icons.timer_rounded, 'Billing', 'Every ${s.lot?.rates.blockHours ?? 12}h (24h after 30 days)'),
         const SizedBox(height: 26),
         OutlinedButton.icon(
           onPressed: () => confirmSignOut(context),
@@ -61,6 +62,32 @@ class AccountScreen extends StatelessWidget {
       ]),
     );
   }
+
+  Widget _lotPicker(AppState s) => Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        decoration: BoxDecoration(color: Brand.surface, borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          const Icon(Icons.place_rounded, color: Brand.accent),
+          const SizedBox(width: 14),
+          const Text('Parking lot', style: TextStyle(color: Brand.muted)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                isExpanded: true,
+                alignment: Alignment.centerRight,
+                dropdownColor: Brand.surface2,
+                value: s.lot?.id,
+                items: [for (final Lot l in s.allLots) DropdownMenuItem(value: l.id, alignment: Alignment.centerRight, child: Text(l.name, style: const TextStyle(fontWeight: FontWeight.w700)))],
+                onChanged: (id) {
+                  if (id != null) s.selectLot(s.allLots.firstWhere((l) => l.id == id));
+                },
+              ),
+            ),
+          ),
+        ]),
+      );
 
   Widget _tile(IconData i, String k, String v) => Container(
         margin: const EdgeInsets.only(bottom: 10),
