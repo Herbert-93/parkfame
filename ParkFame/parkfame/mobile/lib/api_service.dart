@@ -102,6 +102,7 @@ class ApiService {
     required String plateSource,
     String? detectedPlate,
     DateTime? entryAt,
+    String parkingType = 'standard',
     String? clientId,
     DateTime? capturedAt,
   }) async {
@@ -115,6 +116,7 @@ class ApiService {
       'plateSource': plateSource,
       if (detectedPlate != null) 'detectedPlate': detectedPlate,
       if (entryAt != null) 'entryAt': entryAt.toUtc().toIso8601String(),
+      'parkingType': parkingType,
       if (clientId != null) 'clientId': clientId,
       if (capturedAt != null) 'capturedAt': capturedAt.toUtc().toIso8601String(),
     });
