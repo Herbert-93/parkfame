@@ -2,8 +2,8 @@ import { Router } from 'express';
 import { Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { db } from '../firebase';
-import { calculateFee } from '../billing';
-import { RateConfig, VEHICLE_SIZES, AppUser, VehicleSize } from '../types';
+import { applyFixedRates, calculateFee } from '../billing';
+import { RateConfig, VEHICLE_SIZES, PARKING_TYPES, AppUser, ParkingType, VehicleSize } from '../types';
 import { asyncH, HttpError, logAdmin, normalizePlate, serialize, sessionDto } from '../lib/util';
 import { canAccessLot, lotScope, requireSuperAdmin } from '../middleware';
 
@@ -18,7 +18,8 @@ const checkInSchema = z.object({
   photoBase64: z.string().max(900_000).optional(),
   plateSource: z.enum(['scan', 'manual']).default('manual'),
   detectedPlate: z.string().max(24).optional(),
-  entryAt: z.string().datetime().optional(), // back-dating: car was already parked before it was logged
+  entryAt: z.string().datetime().optional(), // back-dating: car was already parked before it was logged (admin accounts only)
+  parkingType: z.enum(PARKING_TYPES as [ParkingType, ...ParkingType[]]).default('standard'), // 'day' = flat day-parking fee
   clientId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), // makes retries / offline sync safe (no duplicates)
   capturedAt: z.string().datetime().optional(), // when the phone captured it (offline sync)
 });
@@ -60,6 +61,8 @@ r.get('/', asyncH(async (req, res) => {
 r.post('/check-in', asyncH(async (req, res) => {
   const body = checkInSchema.parse(req.body);
   const u = req.user!;
+  // Back-dating is reserved for admin accounts. The role comes from the database, never from the client.
+  if (body.entryAt !== undefined && u.role !== 'admin') throw new HttpError(403, 'Only an admin can back-date a check-in');
   const lotId = u.role === 'attendant' ? u.lotId : (body.lotId ?? u.lotId);
   if (!lotId) throw new HttpError(400, 'No parking lot is assigned to this account');
   assertAccess(u, lotId);
@@ -105,16 +108,16 @@ r.post('/check-in', asyncH(async (req, res) => {
   if (!syncedLate && parked.size >= lot.capacity) throw new HttpError(409, 'Parking lot is full');
   const batch = db.batch();
   batch.create(ref, {
-    lotId, lotName: lot.name, plate, size: body.size, status: 'parked',
+    lotId, lotName: lot.name, plate, size: body.size, parkingType: body.parkingType, status: 'parked',
     plateSource: body.plateSource, detectedPlate: detected,
     ownerName: body.ownerName ?? null, ownerPhone: body.ownerPhone ?? null,
     photoThumb: body.photoBase64 ?? null,
     entryAt, backdated, syncedLate, recordedAt: now, exitAt: null, amount: null, minutes: null, blocks: null, paymentMethod: null,
-    rates: lot.rates, // snapshot: later rate changes never affect a car already parked
+    rates: applyFixedRates(lot.rates), // snapshot: later rate changes never affect a car already parked
     checkedInBy: { uid: u.uid, name: u.name }, checkedOutBy: null,
   });
   batch.set(db.collection('activity').doc(), {
-    type: 'CHECK_IN', message: `${u.name} checked in ${plate} (${lot.rates.sizes[body.size].label})${manual ? ' [MANUAL ENTRY - scan not used]' : ''}${backdated ? ` [BACK-DATED: parked since ${entryAt.toDate().toISOString()}]` : ''}${syncedLate ? ` [RECORDED OFFLINE at ${captured.toDate().toISOString()}, synced later]` : ''}`,
+    type: 'CHECK_IN', message: `${u.name} checked in ${plate} (${lot.rates.sizes[body.size].label})${body.parkingType === 'day' ? ' [DAY PARKING]' : ''}${manual ? ' [MANUAL ENTRY - scan not used]' : ''}${backdated ? ` [BACK-DATED: parked since ${entryAt.toDate().toISOString()}]` : ''}${syncedLate ? ` [RECORDED OFFLINE at ${captured.toDate().toISOString()}, synced later]` : ''}`,
     flagged: manual || backdated,
     sessionId: ref.id, plate, userId: u.uid, userName: u.name, lotId, lotName: lot.name, at: captured,
   });
@@ -164,7 +167,7 @@ r.patch('/:id', requireSuperAdmin, asyncH(async (req, res) => {
   // a finished session keeps its amount in sync with the corrected details
   if (s.status === 'exited' && (upd.size !== undefined || upd.entryAt !== undefined)) {
     const entry = (upd.entryAt as Timestamp | undefined) ?? s.entryAt;
-    const q = calculateFee(entry.toMillis(), s.exitAt.toMillis(), (upd.size as VehicleSize | undefined) ?? s.size, s.rates as RateConfig);
+    const q = calculateFee(entry.toMillis(), s.exitAt.toMillis(), (upd.size as VehicleSize | undefined) ?? s.size, s.rates as RateConfig, s.parkingType ?? 'standard');
     upd.amount = q.amount; upd.minutes = q.minutes; upd.blocks = q.blocks;
   }
   await ref.update(upd);
@@ -196,7 +199,7 @@ r.get('/:id/quote', asyncH(async (req, res) => {
   if (!snap.exists) throw new HttpError(404, 'Not found');
   const s = snap.data()!;
   assertAccess(req.user!, s.lotId);
-  res.json(calculateFee(s.entryAt.toMillis(), Date.now(), s.size, s.rates as RateConfig));
+  res.json(calculateFee(s.entryAt.toMillis(), Date.now(), s.size, s.rates as RateConfig, s.parkingType ?? 'standard'));
 }));
 
 // ---- check-out ------------------------------------------------------------
@@ -224,7 +227,7 @@ r.post('/:id/check-out', asyncH(async (req, res) => {
       exitAt = Timestamp.fromMillis(Math.min(t, now.toMillis()));
       late = t < now.toMillis() - 2 * 60_000;
     }
-    const q = calculateFee(s.entryAt.toMillis(), exitAt.toMillis(), s.size, s.rates as RateConfig);
+    const q = calculateFee(s.entryAt.toMillis(), exitAt.toMillis(), s.size, s.rates as RateConfig, s.parkingType ?? 'standard');
     tx.update(ref, {
       status: 'exited', exitAt, amount: q.amount, minutes: q.minutes, blocks: q.blocks,
       paymentMethod, checkedOutBy: { uid: u.uid, name: u.name }, ...(late ? { syncedLate: true } : {}),
