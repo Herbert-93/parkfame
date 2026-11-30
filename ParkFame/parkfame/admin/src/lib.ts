@@ -22,7 +22,7 @@ export interface Session {
   id: string; lotId: string; lotName: string; plate: string; size: Size; status: 'parked' | 'exited';
   ownerName?: string | null; ownerPhone?: string | null; hasPhoto: boolean;
   entryAt: string; exitAt?: string | null; amount?: number | null; minutes?: number | null; blocks?: number | null;
-  paymentMethod?: string | null; backdated?: boolean; plateSource?: 'scan' | 'manual'; detectedPlate?: string | null; rates: Rates; checkedInBy?: { name: string }; checkedOutBy?: { name: string } | null;
+  paymentMethod?: string | null; backdated?: boolean; parkingType?: ParkingType; plateSource?: 'scan' | 'manual'; detectedPlate?: string | null; rates: Rates; checkedInBy?: { name: string }; checkedOutBy?: { name: string } | null;
 }
 export interface Activity { id: string; type: 'CHECK_IN' | 'CHECK_OUT' | 'LOGIN' | 'ADMIN'; message: string; plate?: string; userName: string; lotName?: string; at: string }
 
@@ -33,24 +33,27 @@ export function duration(mins: number) {
   const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
   return [d ? `${d}d` : '', h ? `${h}h` : '', `${m}m`].filter(Boolean).join(' ');
 }
-/** Same rules as the backend: grace, 6h late-pickup window after each block, bikes switch to 24h blocks after 7 days. */
-export function calcFee(entryMs: number, exitMs: number, size: Size, cfg: Rates) {
+/** Fixed tariff, enforced by the server. Lorry / truck is not part of it and stays editable. */
+export const FIXED_RATES: Partial<Record<Size, number>> = { motorcycle: 1000, small: 2000, medium: 2000, large: 2000 };
+export const DAY_PARKING_FLAT = 1000;
+export const LONG_STAY_DAYS = 30;
+export type ParkingType = 'standard' | 'day';
+
+/** Same rules as the backend: grace, 6h late-pickup window after each block, 24h blocks after 30 days, flat day parking. */
+export function calcFee(entryMs: number, exitMs: number, size: Size, cfg: Rates, parkingType: ParkingType = 'standard') {
   const minutes = Math.max(0, Math.ceil((exitMs - entryMs) / 60000));
+  if (parkingType === 'day') return { minutes, blocks: 1, amount: DAY_PARKING_FLAT };
   if (minutes <= cfg.graceMinutes) return { minutes, blocks: 0, amount: 0 };
-  const rate = cfg.sizes[size].ratePerBlock;
+  const rate = FIXED_RATES[size] ?? cfg.sizes[size].ratePerBlock;
   const blockMin = cfg.blockHours * 60;
   const windowMin = Math.round((cfg.overstayHours ?? 6) * 60);
-  const longDays = cfg.bikeLongStayDays ?? 7;
-  const longMin = (cfg.bikeLongStayBlockHours ?? 24) * 60;
+  const longMin = 24 * 60;
   const stdBlocks = 1 + Math.max(0, Math.ceil((minutes - windowMin) / blockMin) - 1);
-  if (size === 'motorcycle' && longDays > 0) {
-    const stdMax = Math.ceil((longDays * 1440) / blockMin);
-    const paidUntil = stdMax * blockMin;
-    const longBlocks = minutes > paidUntil + windowMin ? Math.ceil((minutes - paidUntil - windowMin) / longMin) : 0;
-    const blocks = Math.min(stdBlocks, stdMax) + longBlocks;
-    return { minutes, blocks, amount: blocks * rate };
-  }
-  return { minutes, blocks: stdBlocks, amount: stdBlocks * rate };
+  const stdMax = Math.ceil((LONG_STAY_DAYS * 1440) / blockMin);
+  const paidUntil = stdMax * blockMin;
+  const longBlocks = minutes > paidUntil + windowMin ? Math.ceil((minutes - paidUntil - windowMin) / longMin) : 0;
+  const blocks = Math.min(stdBlocks, stdMax) + longBlocks;
+  return { minutes, blocks, amount: blocks * rate };
 }
 
 /** Auto-refreshing fetch: the admin sees mobile-app activity within seconds */
