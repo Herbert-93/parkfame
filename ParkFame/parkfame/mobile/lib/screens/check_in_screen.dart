@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../app_state.dart';
 import '../models.dart';
+import '../offline.dart';
 import '../plate_scanner.dart';
 import '../theme.dart';
 import '../utils.dart';
@@ -30,7 +31,10 @@ class _CheckInScreenState extends State<CheckInScreen> {
   String? _detected; // what the scanner read
   bool _manual = false; // only unlocked after a failed scan
 
-  // Back-dating: the car was already parked before it was logged in the app
+  // Standard (billed per block) or day parking (flat UGX 1,000)
+  String _parking = 'standard';
+
+  // Back-dating (admin accounts only): the car was already parked before it was logged in the app
   bool _backdate = false;
   DateTime? _entryAt;
 
@@ -128,7 +132,8 @@ class _CheckInScreenState extends State<CheckInScreen> {
         photo: _bytes!,
         plateSource: _manual ? 'manual' : 'scan',
         detectedPlate: _detected,
-        entryAt: _backdate ? _entryAt : null,
+        entryAt: state.isAdmin && _backdate ? _entryAt : null, // the server also refuses back-dating from non-admins
+        parkingType: _parking,
       );
       if (!mounted) return;
       Navigator.pop(context);
@@ -154,6 +159,8 @@ class _CheckInScreenState extends State<CheckInScreen> {
   Widget build(BuildContext context) {
     final lot = context.read<AppState>().lot!;
     final rates = lot.rates;
+    final isAdmin = context.read<AppState>().isAdmin;
+    final day = _parking == 'day';
     return Scaffold(
       appBar: AppBar(title: const Text('Log vehicle in')),
       body: ListView(
@@ -162,11 +169,11 @@ class _CheckInScreenState extends State<CheckInScreen> {
           // ---- Step 1: what is parking? ------------------------------------
           _label('1 · WHAT IS PARKING?'),
           Row(children: [
-            Expanded(child: _typeTile('bike', 'Bike', Icons.two_wheeler_rounded, ugx(rates.sizes['motorcycle']!.ratePerBlock))),
+            Expanded(child: _typeTile('bike', 'Bike', Icons.two_wheeler_rounded, day ? 'Flat' : ugx(fixedRates['motorcycle']!))),
             const SizedBox(width: 10),
-            Expanded(child: _typeTile('car', 'Car', Icons.directions_car_rounded, ugx(rates.sizes['small']!.ratePerBlock))),
+            Expanded(child: _typeTile('car', 'Car', Icons.directions_car_rounded, day ? 'Flat' : ugx(fixedRates['small']!))),
             const SizedBox(width: 10),
-            Expanded(child: _typeTile('lorry', 'Lorry', Icons.local_shipping_rounded, ugx(rates.sizes['truck']!.ratePerBlock))),
+            Expanded(child: _typeTile('lorry', 'Lorry', Icons.local_shipping_rounded, day ? 'Flat' : ugx(rates.sizes['truck']!.ratePerBlock))),
           ]),
           const SizedBox(height: 22),
 
@@ -250,11 +257,21 @@ class _CheckInScreenState extends State<CheckInScreen> {
             ],
             const SizedBox(height: 6),
             Text(
-              'Billed per ${rates.blockHours} hours · ${rates.overstayHours % 1 == 0 ? rates.overstayHours.toInt() : rates.overstayHours}h late-pickup window before the next block · first ${rates.graceMinutes} min free',
+              day
+                  ? 'Day parking: one flat UGX 1,000 for any vehicle.'
+                  : 'Billed per ${rates.blockHours} hours · ${rates.overstayHours % 1 == 0 ? rates.overstayHours.toInt() : rates.overstayHours}h late-pickup window before the next block · after 30 days billed per 24 hours · first ${rates.graceMinutes} min free',
               style: const TextStyle(color: Brand.muted, fontSize: 12),
             ),
             const SizedBox(height: 22),
-            _label('ARRIVAL TIME'),
+            _label('PARKING TYPE'),
+            Row(children: [
+              Expanded(child: _parkingTile('standard', 'Standard', 'Per ${rates.blockHours}h', Icons.schedule_rounded)),
+              const SizedBox(width: 10),
+              Expanded(child: _parkingTile('day', 'Day parking', 'Flat UGX 1,000', Icons.wb_sunny_rounded)),
+            ]),
+            if (isAdmin) ...[
+            const SizedBox(height: 22),
+            _label('ARRIVAL TIME (ADMIN)'),
             Container(
               decoration: BoxDecoration(color: Brand.surface, borderRadius: BorderRadius.circular(16)),
               child: Column(children: [
@@ -279,6 +296,7 @@ class _CheckInScreenState extends State<CheckInScreen> {
                   ),
               ]),
             ),
+            ],
             const SizedBox(height: 22),
             _label('OWNER (OPTIONAL)'),
             TextField(controller: _name, textCapitalization: TextCapitalization.words, decoration: const InputDecoration(hintText: 'Owner name', prefixIcon: Icon(Icons.person_outline_rounded))),
@@ -295,6 +313,28 @@ class _CheckInScreenState extends State<CheckInScreen> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _parkingTile(String key, String title, String sub, IconData icon) {
+    final sel = _parking == key;
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => setState(() => _parking = key),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        decoration: BoxDecoration(
+          color: sel ? Brand.accent.withValues(alpha: .12) : Brand.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: sel ? Brand.accent : Colors.transparent, width: 1.5),
+        ),
+        child: Column(children: [
+          Icon(icon, color: sel ? Brand.accent : Brand.muted),
+          const SizedBox(height: 4),
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          Text(sub, style: const TextStyle(color: Brand.muted, fontSize: 11)),
+        ]),
       ),
     );
   }
@@ -316,7 +356,7 @@ class _CheckInScreenState extends State<CheckInScreen> {
           const SizedBox(height: 8),
           Text(label, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
           const SizedBox(height: 2),
-          Text('$sub / ${context.read<AppState>().lot!.rates.blockHours}h', style: const TextStyle(color: Brand.muted, fontSize: 11), textAlign: TextAlign.center),
+          Text(_parking == 'day' ? '$sub (day parking)' : '$sub / ${context.read<AppState>().lot!.rates.blockHours}h', style: const TextStyle(color: Brand.muted, fontSize: 11), textAlign: TextAlign.center),
         ]),
       ),
     );
