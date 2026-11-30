@@ -29,7 +29,13 @@ class _CheckInScreenState extends State<CheckInScreen> {
   String? _hint, _err;
   bool _hintOk = false;
   String? _detected; // what the scanner read
-  bool _manual = false; // only unlocked after a failed scan
+  bool _manual = false; // only unlocked after a failed scan, or after too many retakes
+
+  // The 3rd photo (1st photo + 2 retakes) forces manual entry: the photo stays, and the entry
+  // is flagged to the admin like any manual entry.
+  static const _manualOnPhoto = 3;
+  int _photos = 0; // number of plate photos taken so far in this check-in
+  bool _forcedManual = false;
 
   // Standard (billed per block) or day parking (flat UGX 1,000)
   String _parking = 'standard';
@@ -59,9 +65,12 @@ class _CheckInScreenState extends State<CheckInScreen> {
       final r = await _scanner.scan();
       if (r == null) return;
       final bytes = await r.image.readAsBytes();
+      _photos++;
+      final tooManyRetakes = _photos >= _manualOnPhoto;
+      if (tooManyRetakes) _forcedManual = true;
       setState(() {
-        _bytes = bytes;
-        _manual = false;
+        _bytes = bytes; // the latest photo is always kept
+        _manual = _forcedManual;
         _detected = r.plate;
         if (r.plate != null) {
           _plate.text = r.plate!;
@@ -77,7 +86,23 @@ class _CheckInScreenState extends State<CheckInScreen> {
           _hint = 'Could not read the plate. Retake the photo (get closer, avoid glare), or enter it manually (this is flagged to your admin).';
           _hintOk = false;
         }
+        if (_forcedManual) {
+          _hint = 'Too many retakes: type the plate exactly as on the vehicle. The photo is kept and your admin will see this flagged.';
+          _hintOk = false;
+        }
       });
+      if (tooManyRetakes && mounted) {
+        setState(() => _scanning = false);
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (c) => AlertDialog(
+            title: const Text('Enter the plate manually'),
+            content: const Text('The photo has been retaken too many times. Please type the number plate yourself, exactly as it is on the vehicle. The photo is kept and your admin will see this entry flagged as manual.'),
+            actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Enter plate'))],
+          ),
+        );
+      }
     } catch (e) {
       setState(() => _err = 'Camera error: $e');
     } finally {
