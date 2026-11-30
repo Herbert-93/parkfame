@@ -83,11 +83,19 @@ class PendingOp {
       PendingOp(j['id'] as String, j['type'] as String, Map<String, dynamic>.from(j['data'] as Map));
 }
 
+/// Fixed tariff, same as the server (backend/src/billing.ts). Lorry / truck keeps its configured rate.
+const fixedRates = {'motorcycle': 1000, 'small': 2000, 'medium': 2000, 'large': 2000};
+const dayParkingFlat = 1000;
+const longStayDays = 30; // after this many days every further block is 24 hours
+const longStayBlockHours = 24;
+
 /// Same billing rules as the server (backend/src/billing.ts), so the phone can quote a price without internet.
-Quote calcQuote(DateTime entry, DateTime exit, String size, RateConfig cfg) {
+Quote calcQuote(DateTime entry, DateTime exit, String size, RateConfig cfg, {String parkingType = 'standard'}) {
   final ms = exit.millisecondsSinceEpoch - entry.millisecondsSinceEpoch;
   final minutes = ms <= 0 ? 0 : (ms / 60000).ceil();
-  final rate = cfg.sizes[size]!.ratePerBlock;
+  if (parkingType == 'day') return Quote(minutes, 1, dayParkingFlat, dayParkingFlat, null);
+
+  final num rate = fixedRates[size] ?? cfg.sizes[size]!.ratePerBlock;
   final blockMin = cfg.blockHours * 60;
   final windowMin = (cfg.overstayHours * 60).round();
   DateTime at(int m) => entry.add(Duration(minutes: m));
@@ -95,16 +103,12 @@ Quote calcQuote(DateTime entry, DateTime exit, String size, RateConfig cfg) {
   if (minutes <= cfg.graceMinutes) return Quote(minutes, 0, rate, 0, at(cfg.graceMinutes));
 
   final int stdBlocks = 1 + math.max<int>(0, ((minutes - windowMin) / blockMin).ceil() - 1);
-
-  if (cfg.longStayDays > 0) {
-    final int stdMax = ((cfg.longStayDays * 1440) / blockMin).ceil();
-    final int paidUntil = stdMax * blockMin;
-    final int longMin = cfg.longStayBlockHours * 60;
-    final int blocksStd = math.min<int>(stdBlocks, stdMax);
-    final int longBlocks = minutes > paidUntil + windowMin ? ((minutes - paidUntil - windowMin) / longMin).ceil() : 0;
-    final int blocks = blocksStd + longBlocks;
-    final int next = blocksStd >= stdMax ? paidUntil + windowMin + longBlocks * longMin : blocksStd * blockMin + windowMin;
-    return Quote(minutes, blocks, rate, blocks * rate, at(next));
-  }
-  return Quote(minutes, stdBlocks, rate, stdBlocks * rate, at(stdBlocks * blockMin + windowMin));
+  final int stdMax = ((longStayDays * 1440) / blockMin).ceil();
+  final int paidUntil = stdMax * blockMin;
+  final int longMin = longStayBlockHours * 60;
+  final int blocksStd = math.min<int>(stdBlocks, stdMax);
+  final int longBlocks = minutes > paidUntil + windowMin ? ((minutes - paidUntil - windowMin) / longMin).ceil() : 0;
+  final int blocks = blocksStd + longBlocks;
+  final int next = blocksStd >= stdMax ? paidUntil + windowMin + longBlocks * longMin : blocksStd * blockMin + windowMin;
+  return Quote(minutes, blocks, rate, blocks * rate, at(next));
 }
