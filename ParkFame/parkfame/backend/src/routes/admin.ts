@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { auth, db } from '../firebase';
-import { defaultRates } from '../billing';
+import { applyFixedRates, defaultRates } from '../billing';
 import { canAccessLot, isSuperAdmin, lotScope, requireAdmin, requireSuperAdmin } from '../middleware';
 import { asyncH, HttpError, logAdmin, serialize } from '../lib/util';
 
@@ -26,28 +26,34 @@ const lotSchema = z.object({
   rates: ratesSchema,
 });
 
+/** Lots always go out with the fixed tariff applied, even if older rates are still stored. */
+const lotDto = (id: string, data: FirebaseFirestore.DocumentData) =>
+  serialize({ id, ...data, rates: data.rates ? applyFixedRates(data.rates) : data.rates });
+
 // ---- lots -----------------------------------------------------------------
 r.get('/lots', asyncH(async (req, res) => {
   const u = req.user!;
   if (u.role === 'attendant') {
     if (!u.lotId) return res.json([]);
     const s = await db.collection('lots').doc(u.lotId).get();
-    return res.json(s.exists ? [serialize({ id: s.id, ...s.data() })] : []);
+    return res.json(s.exists ? [lotDto(s.id, s.data()!)] : []);
   }
   const snap = await db.collection('lots').get();
   const scope = lotScope(u);
-  res.json(snap.docs.filter((d) => !scope || scope.includes(d.id)).map((d) => serialize({ id: d.id, ...d.data() })));
+  res.json(snap.docs.filter((d) => !scope || scope.includes(d.id)).map((d) => lotDto(d.id, d.data())));
 }));
 
 r.post('/lots', requireSuperAdmin, asyncH(async (req, res) => {
-  const body = lotSchema.parse({ rates: defaultRates(), ...req.body });
+  const parsed = lotSchema.parse({ rates: defaultRates(), ...req.body });
+  const body = { ...parsed, rates: applyFixedRates(parsed.rates) };
   const ref = await db.collection('lots').add({ ...body, createdAt: Timestamp.now() });
   res.status(201).json({ id: ref.id, ...body });
 }));
 
 r.put('/lots/:id', requireAdmin, asyncH(async (req, res) => {
   if (!canAccessLot(req.user!, req.params.id)) throw new HttpError(403, 'You do not manage that parking lot');
-  const body = lotSchema.parse(req.body);
+  const parsed = lotSchema.parse(req.body);
+  const body = { ...parsed, rates: applyFixedRates(parsed.rates) };
   const ref = db.collection('lots').doc(req.params.id);
   if (!(await ref.get()).exists) throw new HttpError(404, 'Lot not found');
   await ref.update({ ...body, updatedAt: Timestamp.now() });
