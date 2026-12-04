@@ -6,6 +6,7 @@ import '../plate_scanner.dart';
 import '../theme.dart';
 import '../utils.dart';
 import '../widgets/plate_badge.dart';
+import '../widgets/status_tag.dart';
 import 'session_detail_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -157,7 +158,7 @@ class _SessionTile extends StatelessWidget {
               const SizedBox(width: 14),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Align(alignment: Alignment.centerLeft, child: PlateBadge(s.plate, size: 15)),
+                  Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [PlateBadge(s.plate, size: 15), SessionTag(s)]),
                   const SizedBox(height: 7),
                   Text('${s.sizeLabel} · in ${timeText(s.entryAt)}', style: const TextStyle(color: Brand.muted, fontSize: 12)),
                 ]),
