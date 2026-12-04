@@ -181,7 +181,7 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
   const [lotsSnap, parkedSnap, exitedSnap, entriesSnap, paymentsSnap] = await Promise.all([
     db.collection('lots').get(),
     db.collection('sessions').where('status', '==', 'parked').select('lotId').get(),
-    db.collection('sessions').where('exitAt', '>=', Timestamp.fromMillis(weekStart)).select('lotId', 'exitAt', 'amount', 'paidAmount', 'checkedOutBy').get(),
+    db.collection('sessions').where('exitAt', '>=', Timestamp.fromMillis(weekStart)).select('lotId', 'entryAt', 'dayStart', 'exitAt', 'amount', 'paidAmount', 'checkedOutBy').get(),
     db.collection('sessions').where('entryAt', '>=', Timestamp.fromMillis(dayStart)).select('lotId', 'plateSource').get(),
     db.collection('payments').where('at', '>=', Timestamp.fromMillis(weekStart)).get(),
   ]);
@@ -189,33 +189,40 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
   const lotDocs = lotsSnap.docs.filter((l) => inScope(l.id));
   const exited = exitedSnap.docs.filter(keep);
 
-  // Money = cash actually received (the `payments` records made at check-in or later), whenever the vehicle left.
-  // Older records from before payment moved to check-in (no paidAmount) count as cash received when they checked out.
-  type Cash = { at: number; amount: number; uid: string; name: string };
+  // Money = cash actually received (the `payments` records made at check-in or later). It counts in the 18-hour DAY the
+  // vehicle was logged in (a day starts when a vehicle is logged in; see lib/days.ts), not on the day it was received.
+  // Older records from before payment moved to check-in (no paidAmount) count in full in their vehicle's day.
+  type Cash = { lotId: string; day: number; amount: number; uid: string; name: string };
   const cash: Cash[] = [];
   for (const d of paymentsSnap.docs.filter(keep)) {
     const x = d.data();
-    cash.push({ at: x.at.toMillis(), amount: x.amount ?? 0, uid: x.by?.uid ?? 'unknown', name: x.by?.name ?? 'Unknown' });
+    cash.push({ lotId: x.lotId, day: (x.dayStart ?? x.entryAt ?? x.at).toMillis(), amount: x.amount ?? 0, uid: x.by?.uid ?? 'unknown', name: x.by?.name ?? 'Unknown' });
   }
   for (const d of exited) {
     const x = d.data();
     if (x.paidAmount === undefined && (x.amount ?? 0) > 0) {
-      cash.push({ at: x.exitAt.toMillis(), amount: x.amount, uid: x.checkedOutBy?.uid ?? 'unknown', name: x.checkedOutBy?.name ?? 'Unknown' });
+      cash.push({ lotId: x.lotId, day: (x.dayStart ?? x.entryAt).toMillis(), amount: x.amount, uid: x.checkedOutBy?.uid ?? 'unknown', name: x.checkedOutBy?.name ?? 'Unknown' });
     }
   }
 
+  // chart: one bar per calendar date, adding up the days that STARTED on that date
   const series = Array.from({ length: 7 }, (_, i) => {
     const start = weekStart + i * DAY;
-    const inDay = cash.filter((c) => c.at >= start && c.at < start + DAY);
+    const inDay = cash.filter((c) => c.day >= start && c.day < start + DAY);
     return { date: new Date(start + off).toISOString().slice(0, 10), revenue: inDay.reduce((s, c) => s + c.amount, 0), count: inDay.length };
   });
-  const today = series[6];
   const checkOutsToday = exited.filter((d) => d.data().exitAt.toMillis() >= dayStart).length;
 
-  // Cash received today per attendant (for end-of-day reconciliation)
+  // "Today" = the latest 18-hour day of each lot (it stays until the next vehicle starts a new day)
+  const latest = new Map<string, number>();
+  for (const l of lotDocs) if (l.data().dayStart) latest.set(l.id, l.data().dayStart.toMillis());
+  for (const c of cash) if (c.day > (latest.get(c.lotId) ?? 0)) latest.set(c.lotId, c.day);
+  const current = cash.filter((c) => c.day === latest.get(c.lotId));
+  const revenueToday = current.reduce((s, c) => s + c.amount, 0);
+
+  // Cash received per attendant for the current day (for reconciliation)
   const byMap = new Map<string, { name: string; cars: number; revenue: number }>();
-  for (const c of cash) {
-    if (c.at < dayStart) continue;
+  for (const c of current) {
     const row = byMap.get(c.uid) ?? { name: c.name, cars: 0, revenue: 0 };
     row.cars += 1; row.revenue += c.amount; byMap.set(c.uid, row);
   }
@@ -227,7 +234,7 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
     checkOutsToday,
     manualEntriesToday: entriesSnap.docs.filter(keep).filter((d) => d.data().plateSource === 'manual').length,
     byAttendant,
-    revenueToday: today.revenue,
+    revenueToday,
     revenue7d: series.reduce((s, d) => s + d.revenue, 0),
     series,
     occupancy: lotDocs.map((l) => ({
