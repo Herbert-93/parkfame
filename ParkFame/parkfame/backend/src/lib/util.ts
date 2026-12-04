@@ -19,6 +19,17 @@ export async function logAdmin(u: { uid: string; name: string }, message: string
 
 export const normalizePlate = (p: string) => p.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+/** Monthly payers are kept in the `monthlyPlates` collection, one document per lot + plate. */
+export const monthlyDocId = (lotId: string, plate: string) => `${lotId}_${plate}`;
+
+/** True when this plate is a monthly payer in this lot and its month is still paid at `atMs`. */
+export async function isMonthlyPlate(lotId: string, plate: string, atMs: number): Promise<boolean> {
+  const s = await db.collection('monthlyPlates').doc(monthlyDocId(lotId, plate)).get();
+  if (!s.exists) return false;
+  const until = s.data()!.paidUntil as Timestamp | null | undefined;
+  return !until || until.toMillis() >= atMs;
+}
+
 /** Firestore Timestamps -> ISO strings, recursively */
 export function serialize(data: any): any {
   if (data && typeof data.toDate === 'function') return data.toDate().toISOString();
@@ -30,5 +41,10 @@ export function serialize(data: any): any {
 export function sessionDto(doc: FirebaseFirestore.DocumentSnapshot) {
   const { photoThumb, ...rest } = doc.data() as any;
   const rates = rest.rates ? applyFixedRates(rest.rates) : rest.rates;
-  return serialize({ id: doc.id, ...rest, rates, parkingType: rest.parkingType ?? 'standard', hasPhoto: !!photoThumb });
+  // Records from before payment moved to check-in have no paidAmount: a finished stay counts as paid in full, a parked one as not paid.
+  const paidAmount: number = rest.paidAmount ?? (rest.status === 'exited' ? (rest.amount ?? 0) : 0);
+  return serialize({
+    id: doc.id, ...rest, rates, parkingType: rest.parkingType ?? 'standard', monthly: rest.monthly === true,
+    paidAmount, payments: rest.payments ?? [], unpaid: rest.unpaid === true, hasPhoto: !!photoThumb,
+  });
 }
