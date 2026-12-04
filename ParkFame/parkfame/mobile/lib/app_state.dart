@@ -9,6 +9,9 @@ import 'offline.dart';
 import 'utils.dart';
 
 /// What happened when a car was checked out.
+/// A "day" is an 18-hour window that starts when a vehicle is logged in (it does not follow midnight).
+const Duration dayLength = Duration(hours: 18);
+
 class PayOutcome {
   final num amount;
   final bool sent; // false = saved on the phone, will be sent when the connection is back
@@ -66,10 +69,29 @@ class AppState extends ChangeNotifier {
   String _photoName(PendingOp o) => _k('photo_${o.id}.jpg');
 
   // ---- what the screens show: server data + things still waiting on this phone -------------------------------
-  List<ParkSession> get _localCheckIns => [
-        for (final o in pending)
-          if (o.type == 'checkin' && lot != null && o.data['lotId'] == lot!.id && !_serverParked.any((s) => s.id == o.sessionId)) _localSession(o),
-      ];
+  /// Start of the latest 18-hour day among the records received from the server.
+  DateTime? _latestServerDay() {
+    DateTime? best;
+    for (final s in [..._serverParked, ..._serverHistory, ..._serverUnpaid]) {
+      final d = s.dayStart ?? s.entryAt;
+      if (best == null || d.isAfter(best)) best = d;
+    }
+    return best;
+  }
+
+  /// Check-ins saved on this phone that are waiting for a connection. They get their day with the same rule as the
+  /// server (the first vehicle after a day has ended starts a new day); the server confirms it when it receives them.
+  List<ParkSession> get _localCheckIns {
+    final out = <ParkSession>[];
+    var cur = _latestServerDay();
+    for (final o in pending) {
+      if (o.type != 'checkin' || lot == null || o.data['lotId'] != lot!.id || _serverParked.any((s) => s.id == o.sessionId)) continue;
+      final entry = DateTime.parse((o.data['entryAt'] ?? o.data['capturedAt']) as String).toLocal();
+      if (cur == null || !entry.isBefore(cur.add(dayLength))) cur = entry;
+      out.add(_localSession(o, cur ?? entry));
+    }
+    return out;
+  }
 
   List<ParkSession> get parked {
     final cached = _parkedCache;
@@ -160,21 +182,33 @@ class AppState extends ChangeNotifier {
     return _historyCache = out;
   }
 
-  /// Cash received today: payments taken at check-in and payments collected later.
+  /// Start of the current day: the latest 18-hour day (it stays current until the next vehicle starts a new one).
+  DateTime? get currentDayStart {
+    DateTime? best;
+    for (final s in [...parked, ...history, ..._serverUnpaid]) {
+      final d = s.dayStart ?? s.entryAt;
+      if (best == null || d.isAfter(best)) best = d;
+    }
+    return best;
+  }
+
+  /// The day's total: only cash actually RECEIVED, for the vehicles logged in during the current 18-hour day.
+  /// A vehicle that has not paid is on the Not Paid list; once it is paid its money counts in the day it was logged in.
   num get collectedToday {
+    final day = currentDayStart;
+    if (day == null) return 0;
     final seen = <String>{};
     num sum = 0;
     for (final s in [...parked, ...history, ..._serverUnpaid.map(_overlay)]) {
-      if (!seen.add(s.id)) continue;
-      for (final p in s.payments) {
-        if (isToday(p.at)) sum += p.amount;
-      }
+      if (!seen.add(s.id) || !(s.dayStart ?? s.entryAt).isAtSameMomentAs(day)) continue;
+      sum += s.paidAmount;
     }
     return sum;
   }
+
   int get checkOutsToday => history.where((s) => s.exitAt != null && isToday(s.exitAt!)).length;
 
-  ParkSession _localSession(PendingOp o) {
+  ParkSession _localSession(PendingOp o, DateTime day) {
     final d = o.data;
     return ParkSession(
       id: o.sessionId,
@@ -194,6 +228,7 @@ class AppState extends ChangeNotifier {
       payments: (d['paid'] == true)
           ? [Payment((d['paidAmount'] ?? 0) as num, DateTime.parse(d['capturedAt'] as String).toLocal())]
           : <Payment>[],
+      dayStart: day,
     );
   }
 
