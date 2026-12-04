@@ -83,11 +83,28 @@ class PendingOp {
       PendingOp(j['id'] as String, j['type'] as String, Map<String, dynamic>.from(j['data'] as Map));
 }
 
-/// Fixed tariff, same as the server (backend/src/billing.ts). Lorry / truck keeps its configured rate.
-const fixedRates = {'motorcycle': 1000, 'small': 2000, 'medium': 2000, 'large': 2000};
+/// Fixed tariff, same as the server (backend/src/billing.ts): bike 1,000 and car 2,000 per block.
+const fixedRates = {'motorcycle': 1000, 'small': 2000};
 const dayParkingFlat = 1000;
 const longStayDays = 30; // after this many days every further block is 24 hours
 const longStayBlockHours = 24;
+
+/// A monthly car pays this much for every night (every started 24 hours).
+const int monthlyNightRate = 2000;
+
+/// Fee for a whole stay. Customers pay when they check in, so the first block is always due: no free grace
+/// and never less than one block. Mirrors the server (`stayFee`). Monthly cars: UGX 2,000 per night.
+Quote stayQuote(DateTime entry, DateTime end, String size, RateConfig cfg, {String parkingType = 'standard', bool monthly = false}) {
+  final minEnd = entry.add(const Duration(minutes: 1));
+  final e = end.isBefore(minEnd) ? minEnd : end;
+  if (monthly && parkingType != 'day') {
+    final minutes = (e.difference(entry).inSeconds / 60).ceil();
+    final nights = math.max(1, (minutes / 1440).ceil());
+    return Quote(minutes, nights, monthlyNightRate, nights * monthlyNightRate, entry.add(Duration(minutes: nights * 1440)));
+  }
+  final noGrace = RateConfig(cfg.blockHours, 0, cfg.sizes, overstayHours: cfg.overstayHours, longStayDays: cfg.longStayDays, longStayBlockHours: cfg.longStayBlockHours);
+  return calcQuote(entry, e, size, noGrace, parkingType: parkingType);
+}
 
 /// Same billing rules as the server (backend/src/billing.ts), so the phone can quote a price without internet.
 Quote calcQuote(DateTime entry, DateTime exit, String size, RateConfig cfg, {String parkingType = 'standard'}) {
@@ -95,7 +112,7 @@ Quote calcQuote(DateTime entry, DateTime exit, String size, RateConfig cfg, {Str
   final minutes = ms <= 0 ? 0 : (ms / 60000).ceil();
   if (parkingType == 'day') return Quote(minutes, 1, dayParkingFlat, dayParkingFlat, null);
 
-  final num rate = fixedRates[size] ?? cfg.sizes[size]!.ratePerBlock;
+  final num rate = fixedRates[size] ?? fixedRates['small']!; // older records of other vehicle types bill as a car
   final blockMin = cfg.blockHours * 60;
   final windowMin = (cfg.overstayHours * 60).round();
   DateTime at(int m) => entry.add(Duration(minutes: m));
