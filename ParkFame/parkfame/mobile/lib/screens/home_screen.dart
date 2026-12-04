@@ -82,9 +82,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 gradient: const LinearGradient(colors: [Color(0xFF1C3A6B), Color(0xFF0F2447)], begin: Alignment.topLeft, end: Alignment.bottomRight),
               ),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Collected today', style: TextStyle(color: Color(0xFF9FB0CF))),
+                const Text('Cash received this day (18 hours)', style: TextStyle(color: Color(0xFF9FB0CF))),
                 const SizedBox(height: 4),
                 Text(ugx(s.collectedToday), style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w900, color: Brand.accent, letterSpacing: -.5)),
+                if (s.currentDayStart != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    DateTime.now().isBefore(s.currentDayStart!.add(dayLength))
+                        ? 'Day started ${timeText(s.currentDayStart!)} · ends ${timeText(s.currentDayStart!.add(dayLength))}'
+                        : 'Last day ended ${timeText(s.currentDayStart!.add(dayLength))} · the next vehicle starts a new day',
+                    style: const TextStyle(color: Color(0xFF9FB0CF), fontSize: 11),
+                  ),
+                ],
                 const SizedBox(height: 18),
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                   Text('${s.parked.length} of ${lot.capacity} spaces taken', style: const TextStyle(fontWeight: FontWeight.w600)),
