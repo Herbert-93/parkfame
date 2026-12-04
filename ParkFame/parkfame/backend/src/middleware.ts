@@ -5,19 +5,27 @@ import { AppUser } from './types';
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const h = req.headers.authorization;
   if (!h?.startsWith('Bearer ')) return res.status(401).json({ error: 'Missing token' });
+  let uid: string;
   try {
-    const decoded = await auth.verifyIdToken(h.slice(7));
-    const snap = await db.collection('users').doc(decoded.uid).get();
+    uid = (await auth.verifyIdToken(h.slice(7))).uid;
+  } catch (e) {
+    console.error('Token check failed:', (e as Error).message); // shows the real reason in the Render logs
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+  try {
+    const snap = await db.collection('users').doc(uid).get();
     if (!snap.exists) return res.status(403).json({ error: 'Account is not registered in ParkFame' });
     const data = snap.data() as Omit<AppUser, 'uid'>;
     if (data.active === false) return res.status(403).json({ error: 'Account disabled' });
-    const user: AppUser = { uid: decoded.uid, ...data };
+    const user: AppUser = { uid, ...data };
     // An admin tied to one lot (lotId set, no lotIds list) is a lot admin, never a main admin.
     if (user.role === 'admin' && !Array.isArray(user.lotIds) && user.lotId) user.lotIds = [user.lotId];
     req.user = user;
     next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired token' });
+  } catch (e) {
+    // The token was fine but the database could not be read (quota, outage ...): say so instead of "invalid token".
+    console.error('Database read failed during sign-in:', (e as Error).message);
+    res.status(503).json({ error: 'The server could not reach the database. Try again in a moment.' });
   }
 }
 
