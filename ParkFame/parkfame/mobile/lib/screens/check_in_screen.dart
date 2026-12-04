@@ -8,6 +8,7 @@ import '../offline.dart';
 import '../plate_scanner.dart';
 import '../theme.dart';
 import '../utils.dart';
+import '../widgets/status_tag.dart';
 
 class CheckInScreen extends StatefulWidget {
   const CheckInScreen({super.key});
@@ -22,7 +23,7 @@ class _CheckInScreenState extends State<CheckInScreen> {
   final _phone = TextEditingController();
   Uint8List? _bytes;
 
-  // Step 1: what is parking?  'bike' | 'car' | 'lorry'
+  // Step 1: what is parking?  'bike' | 'car'
   String? _type;
 
   bool _scanning = false, _busy = false;
@@ -40,12 +41,15 @@ class _CheckInScreenState extends State<CheckInScreen> {
   // Standard (billed per block) or day parking (flat UGX 1,000)
   String _parking = 'standard';
 
+  // Payment is taken at check-in: null = not chosen yet
+  bool? _paid;
+
   // Back-dating (admin accounts only): the car was already parked before it was logged in the app
   bool _backdate = false;
   DateTime? _entryAt;
 
   // Only three vehicle types. 'small' is the stored rate key for Car.
-  String get _size => _type == 'bike' ? 'motorcycle' : (_type == 'lorry' ? 'truck' : 'small');
+  String get _size => _type == 'bike' ? 'motorcycle' : 'small';
 
   @override
   void dispose() {
@@ -136,11 +140,12 @@ class _CheckInScreenState extends State<CheckInScreen> {
 
   Future<void> _submit() async {
     final plate = _plate.text.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
-    if (_type == null) return setState(() => _err = 'Choose what is parking: Bike, Car or Lorry.');
+    if (_type == null) return setState(() => _err = 'Choose what is parking: Bike or Car.');
     if (_bytes == null) return setState(() => _err = 'Take a photo of the number plate first.');
     if (!_manual && _detected == null) return setState(() => _err = 'Scan the number plate first.');
     if (plate.length < 3 || plate.length > 20) return setState(() => _err = 'Enter a valid number plate (3 to 20 letters/digits).');
     if (_backdate && _entryAt == null) return setState(() => _err = 'Choose the time the car arrived.');
+    if (_paid == null) return setState(() => _err = 'Choose whether the customer has paid: Paid or Not paid.');
     if (base64Encode(_bytes!).length > 880000) return setState(() => _err = 'The photo is too large. Retake it a little further from the plate.');
     setState(() {
       _busy = true;
@@ -159,13 +164,14 @@ class _CheckInScreenState extends State<CheckInScreen> {
         detectedPlate: _detected,
         entryAt: state.isAdmin && _backdate ? _entryAt : null, // the server also refuses back-dating from non-admins
         parkingType: _parking,
+        paid: _paid!,
       );
       if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         backgroundColor: sent ? Brand.accent : Brand.amber,
         duration: Duration(seconds: sent ? 3 : 6),
-        content: Text(sent ? '$plate logged in ✔' : '$plate saved on this phone - it will send when the signal is back',
+        content: Text(sent ? '$plate logged in ✔ ${_paid! ? '(paid)' : '(NOT PAID)'}' : '$plate saved on this phone - it will send when the signal is back',
             style: const TextStyle(color: Brand.navy, fontWeight: FontWeight.w700)),
       ));
     } catch (e) {
@@ -182,9 +188,10 @@ class _CheckInScreenState extends State<CheckInScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final lot = context.read<AppState>().lot!;
+    final state = context.read<AppState>();
+    final lot = state.lot!;
     final rates = lot.rates;
-    final isAdmin = context.read<AppState>().isAdmin;
+    final isAdmin = state.isAdmin;
     final day = _parking == 'day';
     return Scaffold(
       appBar: AppBar(title: const Text('Log vehicle in')),
@@ -197,8 +204,6 @@ class _CheckInScreenState extends State<CheckInScreen> {
             Expanded(child: _typeTile('bike', 'Bike', Icons.two_wheeler_rounded, day ? 'Flat' : ugx(fixedRates['motorcycle']!))),
             const SizedBox(width: 10),
             Expanded(child: _typeTile('car', 'Car', Icons.directions_car_rounded, day ? 'Flat' : ugx(fixedRates['small']!))),
-            const SizedBox(width: 10),
-            Expanded(child: _typeTile('lorry', 'Lorry', Icons.local_shipping_rounded, day ? 'Flat' : ugx(rates.sizes['truck']!.ratePerBlock))),
           ]),
           const SizedBox(height: 22),
 
@@ -247,6 +252,7 @@ class _CheckInScreenState extends State<CheckInScreen> {
             _label('3 · NUMBER PLATE'),
             TextField(
               controller: _plate,
+              onChanged: (_) => setState(() {}),
               readOnly: !_manual,
               maxLength: 20,
               textCapitalization: TextCapitalization.characters,
@@ -284,7 +290,7 @@ class _CheckInScreenState extends State<CheckInScreen> {
             Text(
               day
                   ? 'Day parking: one flat UGX 1,000 for any vehicle.'
-                  : 'Billed per ${rates.blockHours} hours · ${rates.overstayHours % 1 == 0 ? rates.overstayHours.toInt() : rates.overstayHours}h late-pickup window before the next block · after 30 days billed per 24 hours · first ${rates.graceMinutes} min free',
+                  : 'Billed per ${rates.blockHours} hours · ${rates.overstayHours % 1 == 0 ? rates.overstayHours.toInt() : rates.overstayHours}h late-pickup window before the next block · after 30 days billed per 24 hours',
               style: const TextStyle(color: Brand.muted, fontSize: 12),
             ),
             const SizedBox(height: 22),
@@ -294,6 +300,22 @@ class _CheckInScreenState extends State<CheckInScreen> {
               const SizedBox(width: 10),
               Expanded(child: _parkingTile('day', 'Day parking', 'Flat UGX 1,000', Icons.wb_sunny_rounded)),
             ]),
+            const SizedBox(height: 22),
+            _label('PAYMENT AT CHECK-IN'),
+            Row(children: [
+              Expanded(child: _payTile(true, 'Paid', ugx(state.firstFee(_size, _parking, _plate.text)), Icons.check_circle_rounded, Brand.accent)),
+              const SizedBox(width: 10),
+              Expanded(child: _payTile(false, 'Not paid', 'Stays on Not Paid list', Icons.error_outline_rounded, Brand.danger)),
+            ]),
+            if (state.isMonthlyPlate(_plate.text))
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(children: [
+                  const Icon(Icons.autorenew_rounded, size: 16, color: monthlyColor),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('Monthly car: billed ${ugx(monthlyNightRate)} per night.', style: const TextStyle(fontSize: 12, color: monthlyColor))),
+                ]),
+              ),
             if (isAdmin) ...[
             const SizedBox(height: 22),
             _label('ARRIVAL TIME (ADMIN)'),
@@ -338,6 +360,28 @@ class _CheckInScreenState extends State<CheckInScreen> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _payTile(bool value, String title, String sub, IconData icon, Color color) {
+    final sel = _paid == value;
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => setState(() => _paid = value),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+        decoration: BoxDecoration(
+          color: sel ? color.withValues(alpha: .12) : Brand.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: sel ? color : Colors.transparent, width: 1.5),
+        ),
+        child: Column(children: [
+          Icon(icon, color: sel ? color : Brand.muted),
+          const SizedBox(height: 4),
+          Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          Text(sub, style: const TextStyle(color: Brand.muted, fontSize: 11), textAlign: TextAlign.center),
+        ]),
       ),
     );
   }
