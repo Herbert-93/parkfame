@@ -1,4 +1,4 @@
-const vehicleSizes = ['motorcycle', 'small', 'medium', 'large', 'truck'];
+const vehicleSizes = ['motorcycle', 'small']; // bike and car only
 
 class SizeRate {
   final String label;
@@ -39,6 +39,14 @@ class Lot {
       );
 }
 
+/// One cash payment received for a vehicle.
+class Payment {
+  final num amount;
+  final DateTime at;
+  Payment(this.amount, this.at);
+  factory Payment.fromJson(Map<String, dynamic> j) => Payment(j['amount'] as num, DateTime.parse(j['at'] as String).toLocal());
+}
+
 class ParkSession {
   final String id, lotId, plate, size, status;
   final DateTime entryAt;
@@ -50,6 +58,9 @@ class ParkSession {
   final RateConfig? rates;
   final bool pending; // saved on this phone, not yet sent to the server
   final String parkingType; // 'standard' or 'day' (flat day-parking fee)
+  final bool monthly; // a registered monthly car: billed UGX 2,000 per night
+  final num paidAmount; // cash received so far (paid when checking in, or collected later)
+  final List<Payment> payments;
 
   ParkSession({
     required this.id,
@@ -68,9 +79,35 @@ class ParkSession {
     this.rates,
     this.pending = false,
     this.parkingType = 'standard',
+    this.monthly = false,
+    this.paidAmount = 0,
+    this.payments = const [],
   });
 
   bool get isDayParking => parkingType == 'day';
+
+  /// The same record with one more payment (used while a payment is waiting to be sent).
+  ParkSession withPayment(Payment p) => ParkSession(
+        id: id,
+        lotId: lotId,
+        plate: plate,
+        size: size,
+        status: status,
+        entryAt: entryAt,
+        exitAt: exitAt,
+        amount: amount,
+        minutes: minutes,
+        ownerName: ownerName,
+        ownerPhone: ownerPhone,
+        paymentMethod: paymentMethod,
+        hasPhoto: hasPhoto,
+        rates: rates,
+        pending: pending,
+        parkingType: parkingType,
+        monthly: monthly,
+        paidAmount: paidAmount + p.amount,
+        payments: [...payments, p],
+      );
 
   /// This record as a finished stay (used while a check-out is waiting to be sent).
   ParkSession asExited({required DateTime exitAt, required num amount, required int minutes}) => ParkSession(
@@ -85,14 +122,17 @@ class ParkSession {
         minutes: minutes,
         ownerName: ownerName,
         ownerPhone: ownerPhone,
-        paymentMethod: 'cash',
+        paymentMethod: paymentMethod,
         hasPhoto: hasPhoto,
         rates: rates,
         pending: true,
         parkingType: parkingType,
+        monthly: monthly,
+        paidAmount: paidAmount,
+        payments: payments,
       );
 
-  String get sizeLabel => rates?.sizes[size]?.label ?? size;
+  String get sizeLabel => size == 'motorcycle' ? 'Bike' : 'Car';
 
   factory ParkSession.fromJson(Map<String, dynamic> j) => ParkSession(
         id: j['id'] as String,
@@ -110,6 +150,9 @@ class ParkSession {
         hasPhoto: (j['hasPhoto'] ?? false) as bool,
         rates: j['rates'] == null ? null : RateConfig.fromJson(j['rates'] as Map<String, dynamic>),
         parkingType: (j['parkingType'] ?? 'standard') as String,
+        monthly: (j['monthly'] ?? false) as bool,
+        paidAmount: (j['paidAmount'] ?? 0) as num,
+        payments: ((j['payments'] ?? <dynamic>[]) as List<dynamic>).map((e) => Payment.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
       );
 }
 
@@ -117,12 +160,15 @@ class Quote {
   final int minutes, blocks;
   final num ratePerBlock, amount;
   final DateTime? nextIncreaseAt; // null for day parking (flat fee)
-  Quote(this.minutes, this.blocks, this.ratePerBlock, this.amount, this.nextIncreaseAt);
+  final num paidAmount, balance; // balance = what is still owed
+  Quote(this.minutes, this.blocks, this.ratePerBlock, this.amount, this.nextIncreaseAt, {this.paidAmount = 0, this.balance = 0});
   factory Quote.fromJson(Map<String, dynamic> j) => Quote(
         (j['minutes'] as num).toInt(),
         (j['blocks'] as num).toInt(),
         j['ratePerBlock'] as num,
         j['amount'] as num,
         j['nextIncreaseAt'] == null ? null : DateTime.parse(j['nextIncreaseAt'] as String).toLocal(),
+        paidAmount: (j['paidAmount'] ?? 0) as num,
+        balance: (j['balance'] ?? 0) as num,
       );
 }
