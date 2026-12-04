@@ -6,10 +6,12 @@ import Sessions from './pages/Sessions';
 import Rates from './pages/Rates';
 import Team from './pages/Team';
 import ActivityPage from './pages/Activity';
+import Monthly from './pages/Monthly';
 
 const nav = [
   { to: '/', label: 'Dashboard', icon: '▦' },
   { to: '/vehicles', label: 'Vehicles', icon: '🚗' },
+  { to: '/monthly', label: 'Monthly cars', icon: '📅' },
   { to: '/rates', label: 'Lots & Rates', icon: '💰' },
   { to: '/team', label: 'Team', icon: '👥' },
   { to: '/activity', label: 'Live Activity', icon: '⚡' },
@@ -40,6 +42,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/vehicles" element={<Sessions />} />
+          <Route path="/monthly" element={<Monthly />} />
           <Route path="/rates" element={<Rates />} />
           <Route path="/team" element={<Team />} />
           <Route path="/activity" element={<ActivityPage />} />
