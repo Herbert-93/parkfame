@@ -16,7 +16,7 @@ const ratesSchema = z.object({
   overstayHours: z.number().min(0).max(72).default(6),
   bikeLongStayDays: z.number().int().min(0).max(365).default(7),
   bikeLongStayBlockHours: z.number().int().min(1).max(168).default(24),
-  sizes: z.object({ motorcycle: sizeRate, small: sizeRate, medium: sizeRate, large: sizeRate, truck: sizeRate }),
+  sizes: z.object({ motorcycle: sizeRate, small: sizeRate }),
 });
 const lotSchema = z.object({
   name: z.string().min(2).max(80),
@@ -178,38 +178,53 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
   const inScope = (id: string) => !scope || scope.includes(id);
   const keep = (d: FirebaseFirestore.QueryDocumentSnapshot) => (!lotId || d.data().lotId === lotId) && inScope(d.data().lotId);
 
-  const [lotsSnap, parkedSnap, exitedSnap, entriesSnap] = await Promise.all([
+  const [lotsSnap, parkedSnap, exitedSnap, entriesSnap, paymentsSnap] = await Promise.all([
     db.collection('lots').get(),
-    db.collection('sessions').where('status', '==', 'parked').get(),
-    db.collection('sessions').where('exitAt', '>=', Timestamp.fromMillis(weekStart)).get(),
-    db.collection('sessions').where('entryAt', '>=', Timestamp.fromMillis(dayStart)).get(),
+    db.collection('sessions').where('status', '==', 'parked').select('lotId').get(),
+    db.collection('sessions').where('exitAt', '>=', Timestamp.fromMillis(weekStart)).select('lotId', 'exitAt', 'amount', 'paidAmount', 'checkedOutBy').get(),
+    db.collection('sessions').where('entryAt', '>=', Timestamp.fromMillis(dayStart)).select('lotId', 'plateSource').get(),
+    db.collection('payments').where('at', '>=', Timestamp.fromMillis(weekStart)).get(),
   ]);
   const parked = parkedSnap.docs.filter(keep);
   const lotDocs = lotsSnap.docs.filter((l) => inScope(l.id));
   const exited = exitedSnap.docs.filter(keep);
 
-  const series = Array.from({ length: 7 }, (_, i) => {
-    const start = weekStart + i * DAY;
-    const inDay = exited.filter((d) => { const t = d.data().exitAt.toMillis(); return t >= start && t < start + DAY; });
-    return { date: new Date(start + off).toISOString().slice(0, 10), revenue: inDay.reduce((s, d) => s + (d.data().amount ?? 0), 0), count: inDay.length };
-  });
-  const today = series[6];
-
-  // Cash collected today per attendant (for end-of-day reconciliation)
-  const byMap = new Map<string, { name: string; cars: number; revenue: number }>();
+  // Money = cash actually received (the `payments` records made at check-in or later), whenever the vehicle left.
+  // Older records from before payment moved to check-in (no paidAmount) count as cash received when they checked out.
+  type Cash = { at: number; amount: number; uid: string; name: string };
+  const cash: Cash[] = [];
+  for (const d of paymentsSnap.docs.filter(keep)) {
+    const x = d.data();
+    cash.push({ at: x.at.toMillis(), amount: x.amount ?? 0, uid: x.by?.uid ?? 'unknown', name: x.by?.name ?? 'Unknown' });
+  }
   for (const d of exited) {
     const x = d.data();
-    if (x.exitAt.toMillis() < dayStart) continue;
-    const key = x.checkedOutBy?.uid ?? 'unknown';
-    const row = byMap.get(key) ?? { name: x.checkedOutBy?.name ?? 'Unknown', cars: 0, revenue: 0 };
-    row.cars += 1; row.revenue += x.amount ?? 0; byMap.set(key, row);
+    if (x.paidAmount === undefined && (x.amount ?? 0) > 0) {
+      cash.push({ at: x.exitAt.toMillis(), amount: x.amount, uid: x.checkedOutBy?.uid ?? 'unknown', name: x.checkedOutBy?.name ?? 'Unknown' });
+    }
+  }
+
+  const series = Array.from({ length: 7 }, (_, i) => {
+    const start = weekStart + i * DAY;
+    const inDay = cash.filter((c) => c.at >= start && c.at < start + DAY);
+    return { date: new Date(start + off).toISOString().slice(0, 10), revenue: inDay.reduce((s, c) => s + c.amount, 0), count: inDay.length };
+  });
+  const today = series[6];
+  const checkOutsToday = exited.filter((d) => d.data().exitAt.toMillis() >= dayStart).length;
+
+  // Cash received today per attendant (for end-of-day reconciliation)
+  const byMap = new Map<string, { name: string; cars: number; revenue: number }>();
+  for (const c of cash) {
+    if (c.at < dayStart) continue;
+    const row = byMap.get(c.uid) ?? { name: c.name, cars: 0, revenue: 0 };
+    row.cars += 1; row.revenue += c.amount; byMap.set(c.uid, row);
   }
   const byAttendant = [...byMap.values()].sort((a, b) => b.revenue - a.revenue);
 
   res.json({
     parkedNow: parked.length,
     checkInsToday: entriesSnap.docs.filter(keep).length,
-    checkOutsToday: today.count,
+    checkOutsToday,
     manualEntriesToday: entriesSnap.docs.filter(keep).filter((d) => d.data().plateSource === 'manual').length,
     byAttendant,
     revenueToday: today.revenue,
