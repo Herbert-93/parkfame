@@ -7,8 +7,8 @@ interface Stats {
   occupancy: { lotId: string; name: string; capacity: number; parked: number }[];
 }
 
-export const pillClass = (t: string) => (t === 'CHECK_IN' ? 'green' : t === 'CHECK_OUT' ? 'blue' : t === 'ADMIN' ? 'amber' : 'grey');
-export const pillLabel = (t: string) => (t === 'CHECK_IN' ? 'Check-in' : t === 'CHECK_OUT' ? 'Check-out' : t === 'ADMIN' ? 'Admin' : 'Sign-in');
+export const pillClass = (t: string) => (t === 'CHECK_IN' ? 'green' : t === 'CHECK_OUT' ? 'blue' : t === 'PAYMENT' ? 'green' : t === 'ADMIN' ? 'amber' : 'grey');
+export const pillLabel = (t: string) => (t === 'CHECK_IN' ? 'Check-in' : t === 'CHECK_OUT' ? 'Left' : t === 'PAYMENT' ? 'Payment' : t === 'ADMIN' ? 'Admin' : 'Sign-in');
 
 export default function Dashboard() {
   const { data: s, error } = usePoll<Stats>(() => api('/api/stats'), 10000);
@@ -23,17 +23,17 @@ export default function Dashboard() {
       <section className="cards">
         <div className="card kpi"><span>Cars parked now</span><b>{s?.parkedNow ?? '–'}</b></div>
         <div className="card kpi"><span>Check-ins today</span><b>{s?.checkInsToday ?? '–'}</b></div>
-        <div className="card kpi"><span>Check-outs today</span><b>{s?.checkOutsToday ?? '–'}</b></div>
+        <div className="card kpi"><span>Vehicles left today</span><b>{s?.checkOutsToday ?? '–'}</b></div>
         <div className="card kpi accent"><span>Cash collected today</span><b>{money(s?.revenueToday)}</b></div>
         <div className="card kpi warn"><span>Manual plate entries today</span><b>{s?.manualEntriesToday ?? '–'}</b></div>
       </section>
 
       <section className="grid2">
         <div className="card">
-          <div className="card-h"><h3>Revenue – last 7 days</h3><span className="muted">{money(s?.revenue7d)}</span></div>
+          <div className="card-h"><h3>Cash received – last 7 days</h3><span className="muted">{money(s?.revenue7d)}</span></div>
           <div className="bars">
             {s?.series.map((d) => (
-              <div key={d.date} className="bar-col" title={`${d.date}: ${money(d.revenue)} (${d.count} cars)`}>
+              <div key={d.date} className="bar-col" title={`${d.date}: ${money(d.revenue)} (${d.count} payments)`}>
                 <div className="bar-val">{d.revenue ? Math.round(d.revenue / 1000) + 'k' : ''}</div>
                 <div className="bar" style={{ height: `${Math.max(4, (d.revenue / max) * 100)}%` }} />
                 <div className="bar-lbl">{new Date(d.date).toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })}</div>
@@ -58,12 +58,12 @@ export default function Dashboard() {
       </section>
 
       <section className="card">
-        <div className="card-h"><h3>Cash collected today, per attendant</h3><span className="muted">Compare with the cash each attendant hands over</span></div>
+        <div className="card-h"><h3>Cash received today, per attendant</h3><span className="muted">Compare with the cash each attendant hands over</span></div>
         <table>
-          <thead><tr><th>Attendant</th><th>Cars checked out</th><th>Cash to hand over</th></tr></thead>
+          <thead><tr><th>Attendant</th><th>Payments taken</th><th>Cash to hand over</th></tr></thead>
           <tbody>
             {s?.byAttendant.map((a) => <tr key={a.name}><td><b>{a.name}</b></td><td>{a.cars}</td><td><b>{money(a.revenue)}</b></td></tr>)}
-            {s && !s.byAttendant.length && <tr><td colSpan={3} className="empty">No check-outs yet today.</td></tr>}
+            {s && !s.byAttendant.length && <tr><td colSpan={3} className="empty">No payments yet today.</td></tr>}
           </tbody>
         </table>
       </section>
