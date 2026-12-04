@@ -9,6 +9,12 @@ import 'offline.dart';
 import 'utils.dart';
 
 /// What happened when a car was checked out.
+class PayOutcome {
+  final num amount;
+  final bool sent; // false = saved on the phone, will be sent when the connection is back
+  PayOutcome(this.amount, this.sent);
+}
+
 class CheckoutOutcome {
   final Quote quote;
   final bool sent; // false = saved on the phone, will be sent when the connection is back
@@ -23,8 +29,23 @@ class AppState extends ChangeNotifier {
 
   List<ParkSession> _serverParked = [];
   List<ParkSession> _serverHistory = [];
+  List<ParkSession> _serverUnpaid = []; // vehicles that already left but still owe money (all of them, not just the latest)
   List<PendingOp> pending = []; // saved on this phone, waiting to be sent
   Map<String, String> rejectedMsgs = {}; // things the server refused when they were finally sent
+  Map<String, DateTime?> _monthly = {}; // monthly payers of this lot: plate -> paid until (null = no end date)
+
+  // The lists below are worked out once per change instead of on every screen rebuild (keeps the app quick).
+  List<ParkSession>? _parkedCache;
+  List<ParkSession>? _historyCache;
+  List<ParkSession>? _notPaidCache;
+
+  @override
+  void notifyListeners() {
+    _parkedCache = null;
+    _historyCache = null;
+    _notPaidCache = null;
+    super.notifyListeners();
+  }
 
   bool offline = false; // true when the last attempt to reach the server failed
   bool syncing = false;
@@ -51,12 +72,74 @@ class AppState extends ChangeNotifier {
       ];
 
   List<ParkSession> get parked {
+    final cached = _parkedCache;
+    if (cached != null) return cached;
     final leaving = {for (final o in pending) if (o.type == 'checkout') o.data['sessionId'] as String};
-    return [..._localCheckIns, ..._serverParked].where((s) => !leaving.contains(s.id)).toList();
+    return _parkedCache = [..._localCheckIns, ..._serverParked].where((s) => !leaving.contains(s.id)).map(_overlay).toList();
+  }
+
+  /// The record with any payments that are still waiting to be sent added in, so the screens show them at once.
+  ParkSession _overlay(ParkSession s) {
+    var out = s;
+    for (final o in pending) {
+      if (o.type == 'pay' && o.data['sessionId'] == s.id) {
+        out = out.withPayment(Payment(o.data['amount'] as num, DateTime.parse(o.data['at'] as String).toLocal()));
+      }
+    }
+    return out;
+  }
+
+  /// What the vehicle costs: the final fee once it left, the live fee while it is still parked.
+  num feeOf(ParkSession s) => s.status == 'exited' ? (s.amount ?? 0) : _quoteAt(s, DateTime.now()).amount;
+
+  /// What the vehicle still owes (0 = paid in full).
+  num balanceOf(ParkSession s) {
+    final b = feeOf(s) - s.paidAmount;
+    return b > 0 ? b : 0;
+  }
+
+  /// What is due when the vehicle checks in (first block / first night / flat day fee).
+  num firstFee(String size, String parkingType, String plate) {
+    final t = DateTime.now();
+    return stayQuote(t, t.add(const Duration(minutes: 1)), size, lot!.rates, parkingType: parkingType, monthly: isMonthlyPlate(plate)).amount;
+  }
+
+  /// Everything that has not been paid in full: vehicles still parked AND vehicles that already left, oldest first.
+  List<ParkSession> get notPaid {
+    final cached = _notPaidCache;
+    if (cached != null) return cached;
+    final seen = <String>{};
+    final out = <ParkSession>[];
+    for (final s in [...parked, ...history, ..._serverUnpaid.map(_overlay)]) {
+      if (seen.add(s.id) && balanceOf(s) > 0) out.add(s);
+    }
+    out.sort((a, b) => a.entryAt.compareTo(b.entryAt));
+    return _notPaidCache = out;
+  }
+
+  int get notPaidCount => notPaid.length;
+
+  bool isMonthlyPlate(String plate) {
+    final p = normPlate(plate);
+    if (!_monthly.containsKey(p)) return false;
+    final until = _monthly[p];
+    return until == null || until.isAfter(DateTime.now());
+  }
+
+  Map<String, DateTime?> _parseMonthly(List<dynamic> raw) {
+    final m = <String, DateTime?>{};
+    for (final e in raw) {
+      final j = Map<String, dynamic>.from(e as Map);
+      final until = j['paidUntil'];
+      m[j['plate'] as String] = until == null ? null : DateTime.parse(until as String).toLocal();
+    }
+    return m;
   }
 
   List<ParkSession> get history {
-    final all = [..._localCheckIns, ..._serverParked];
+    final cached = _historyCache;
+    if (cached != null) return cached;
+    final all = [..._localCheckIns, ..._serverParked].map(_overlay).toList();
     final out = <ParkSession>[];
     final seen = <String>{};
     for (final o in pending.reversed) {
@@ -72,12 +155,23 @@ class AppState extends ChangeNotifier {
       seen.add(id);
     }
     for (final h in _serverHistory) {
-      if (!seen.contains(h.id)) out.add(h);
+      if (!seen.contains(h.id)) out.add(_overlay(h));
     }
-    return out;
+    return _historyCache = out;
   }
 
-  num get collectedToday => history.where((s) => s.exitAt != null && isToday(s.exitAt!)).fold<num>(0, (a, s) => a + (s.amount ?? 0));
+  /// Cash received today: payments taken at check-in and payments collected later.
+  num get collectedToday {
+    final seen = <String>{};
+    num sum = 0;
+    for (final s in [...parked, ...history, ..._serverUnpaid.map(_overlay)]) {
+      if (!seen.add(s.id)) continue;
+      for (final p in s.payments) {
+        if (isToday(p.at)) sum += p.amount;
+      }
+    }
+    return sum;
+  }
   int get checkOutsToday => history.where((s) => s.exitAt != null && isToday(s.exitAt!)).length;
 
   ParkSession _localSession(PendingOp o) {
@@ -95,52 +189,92 @@ class AppState extends ChangeNotifier {
       rates: lot!.rates,
       pending: true,
       parkingType: (d['parkingType'] ?? 'standard') as String,
+      monthly: isMonthlyPlate(o.plate),
+      paidAmount: (d['paidAmount'] ?? 0) as num,
+      payments: (d['paid'] == true)
+          ? [Payment((d['paidAmount'] ?? 0) as num, DateTime.parse(d['capturedAt'] as String).toLocal())]
+          : <Payment>[],
     );
   }
 
   // ---- start up ---------------------------------------------------------------------------------------------
+  void _applyLots(List<dynamic> lotsJson) {
+    final lots = lotsJson.map((e) => Lot.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+    if (lots.isEmpty) throw ApiException('No parking lot is assigned to your account. Ask your admin.');
+    allLots = lots;
+    lot = lots.firstWhere((l) => l.id == (lot?.id ?? me?['lotId']), orElse: () => lots.first);
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
+  }
+
   Future<void> bootstrap() async {
     loading = true;
     error = null;
     notifyListeners();
+    unawaited(api.wake()); // start waking the server straight away while the screen opens
     try {
-      try {
-        me = await api.me();
-        await LocalStore.writeJson(_k('me.json'), me!);
-        unawaited(api.sessionStart().catchError((_) {}));
-      } on OfflineException {
-        final c = await LocalStore.readJson(_k('me.json'));
-        if (c == null) rethrow; // never opened with internet on this phone yet
-        me = Map<String, dynamic>.from(c as Map);
-        offline = true;
+      // 1) This phone already has saved data: open at once (no waiting for the network), then update in the background.
+      final cMe = await LocalStore.readJson(_k('me.json'));
+      final cLots = await LocalStore.readJson(_k('lots.json'));
+      if (cMe is Map && cLots is List && cLots.isNotEmpty) {
+        me = Map<String, dynamic>.from(cMe);
+        _applyLots(cLots);
+        await _loadQueue();
+        await _loadCache();
+        loading = false;
+        notifyListeners();
+        _startTimer();
+        unawaited(_goLive());
+        return;
       }
 
-      List<dynamic> lotsJson;
-      try {
-        lotsJson = await api.lotsJson();
-        await LocalStore.writeJson(_k('lots.json'), lotsJson);
-      } on OfflineException {
-        final c = await LocalStore.readJson(_k('lots.json'));
-        if (c == null) rethrow;
-        lotsJson = c as List;
-        offline = true;
-      }
-      final lots = lotsJson.map((e) => Lot.fromJson(Map<String, dynamic>.from(e as Map))).toList();
-      if (lots.isEmpty) throw ApiException('No parking lot is assigned to your account. Ask your admin.');
-      allLots = lots;
-      lot = lots.firstWhere((l) => l.id == (lot?.id ?? me?['lotId']), orElse: () => lots.first);
-
+      // 2) Very first time on this phone: it has to connect once.
+      final r = await Future.wait<dynamic>([api.me(), api.lotsJson()]);
+      me = Map<String, dynamic>.from(r[0] as Map);
+      final lotsJson = r[1] as List<dynamic>;
+      await LocalStore.writeJson(_k('me.json'), me!);
+      await LocalStore.writeJson(_k('lots.json'), lotsJson);
+      unawaited(api.sessionStart().catchError((_) {}));
+      _applyLots(lotsJson);
       await _loadQueue();
       await _loadCache();
-      notifyListeners(); // show saved data straight away, then update it
+      notifyListeners();
+      _startTimer();
       await refresh();
-      _timer?.cancel();
-      _timer = Timer.periodic(const Duration(seconds: 30), (_) => refresh());
     } catch (e) {
       error = e.toString();
     }
     loading = false;
     notifyListeners();
+  }
+
+  /// Runs after the app opened from saved data: refreshes the account, then the lists.
+  Future<void> _goLive() async {
+    try {
+      final r = await Future.wait<dynamic>([api.me(), api.lotsJson()]);
+      me = Map<String, dynamic>.from(r[0] as Map);
+      final lotsJson = r[1] as List<dynamic>;
+      await LocalStore.writeJson(_k('me.json'), me!);
+      await LocalStore.writeJson(_k('lots.json'), lotsJson);
+      unawaited(api.sessionStart().catchError((_) {}));
+      _applyLots(lotsJson);
+      notifyListeners();
+    } on OfflineException {
+      offline = true; // keep working from the saved data
+      notifyListeners();
+    } on ApiException catch (e) {
+      // the server refused this account (disabled, removed ...): stop and say why
+      _timer?.cancel();
+      me = null;
+      lot = null;
+      error = e.message;
+      notifyListeners();
+      return;
+    } catch (_) {}
+    await refresh();
   }
 
   Future<void> refresh() async {
@@ -149,13 +283,30 @@ class AppState extends ChangeNotifier {
     try {
       await syncPending();
       try {
-        final r = await Future.wait([api.sessionsJson('parked', lotId: lot!.id), api.sessionsJson('exited', lotId: lot!.id)]);
-        _serverParked = _parse(r[0]);
-        _serverHistory = _parse(r[1]);
+        final lotId = lot!.id;
+        final r = await Future.wait<dynamic>([
+          api.sessionsJson('parked', lotId: lotId),
+          api.sessionsJson('exited', lotId: lotId),
+          api.sessionsJson('unpaid', lotId: lotId),
+          api.monthlyJson(lotId),
+        ]);
+        _serverParked = _parse(r[0] as List<dynamic>);
+        _serverHistory = _parse(r[1] as List<dynamic>);
+        _serverUnpaid = _parse(r[2] as List<dynamic>);
+        final m = r[3];
+        if (m is List<dynamic>) {
+          _monthly = _parseMonthly(m);
+          unawaited(LocalStore.writeJson(_k('monthly.json'), m).catchError((_) {}));
+        }
+        _parkedCache = null;
+        _historyCache = null;
+        _notPaidCache = null;
         offline = false;
         error = null;
-        await LocalStore.writeJson(_k('parked.json'), r[0]);
-        await LocalStore.writeJson(_k('history.json'), r[1]);
+        // saving the copy for offline use happens in the background so the screen is not kept waiting
+        unawaited(LocalStore.writeJson(_k('parked.json'), r[0] as List<dynamic>).catchError((_) {}));
+        unawaited(LocalStore.writeJson(_k('history.json'), r[1] as List<dynamic>).catchError((_) {}));
+        unawaited(LocalStore.writeJson(_k('unpaid.json'), r[2] as List<dynamic>).catchError((_) {}));
       } on OfflineException {
         offline = true; // keep showing the last saved data
         error = null;
@@ -175,6 +326,10 @@ class AppState extends ChangeNotifier {
     final h = await LocalStore.readJson(_k('history.json'));
     if (_serverParked.isEmpty && p is List) _serverParked = _parse(p);
     if (_serverHistory.isEmpty && h is List) _serverHistory = _parse(h);
+    final u = await LocalStore.readJson(_k('unpaid.json'));
+    if (_serverUnpaid.isEmpty && u is List) _serverUnpaid = _parse(u);
+    final m = await LocalStore.readJson(_k('monthly.json'));
+    if (_monthly.isEmpty && m is List) _monthly = _parseMonthly(m);
   }
 
   // ---- the send-later queue ---------------------------------------------------------------------------------
@@ -209,6 +364,8 @@ class AppState extends ChangeNotifier {
         clientId: op.id,
         capturedAt: DateTime.parse(d['capturedAt'] as String),
       );
+    } else if (op.type == 'pay') {
+      await api.pay(d['sessionId'] as String, at: DateTime.parse(d['at'] as String));
     } else {
       await api.checkOut(d['sessionId'] as String, exitAt: DateTime.parse(d['exitAt'] as String));
     }
@@ -227,13 +384,13 @@ class AppState extends ChangeNotifier {
         } on OfflineException {
           break; // still no (usable) connection: try again later, nothing is lost
         } on ApiException catch (e) {
-          final already = op.type == 'checkout' && e.message.contains('already been checked out');
+          final already = (op.type == 'checkout' && e.message.contains('already been checked out')) || (op.type == 'pay' && e.message.contains('paid in full'));
           if (!already) {
-            final what = op.type == 'checkin' ? 'Check-in' : 'Check-out';
+            final what = op.type == 'checkin' ? 'Check-in' : (op.type == 'pay' ? 'Payment' : 'Check-out');
             rejectedMsgs[op.id] = '$what of ${op.plate} was not accepted: ${e.message}';
           }
         } catch (e) {
-          rejectedMsgs[op.id] = '${op.type == 'checkin' ? 'Check-in' : 'Check-out'} of ${op.plate} could not be sent: $e';
+          rejectedMsgs[op.id] = '${op.type == 'checkin' ? 'Check-in' : (op.type == 'pay' ? 'Payment' : 'Check-out')} of ${op.plate} could not be sent: $e';
         }
         pending.removeAt(0);
         await LocalStore.delete(_photoName(op));
@@ -266,6 +423,7 @@ class AppState extends ChangeNotifier {
     String? detectedPlate,
     DateTime? entryAt,
     String parkingType = 'standard',
+    required bool paid, // did the customer pay when checking in?
   }) async {
     final op = PendingOp(newClientId(), 'checkin', {
       'plate': plate,
@@ -277,6 +435,8 @@ class AppState extends ChangeNotifier {
       'detectedPlate': detectedPlate,
       'entryAt': isAdmin ? entryAt?.toUtc().toIso8601String() : null, // only admin accounts can back-date
       'parkingType': parkingType,
+      'paid': paid,
+      'paidAmount': paid ? firstFee(size, parkingType, plate) : 0,
       'capturedAt': DateTime.now().toUtc().toIso8601String(),
     });
     await LocalStore.writeBytes(_photoName(op), photo);
@@ -297,11 +457,44 @@ class AppState extends ChangeNotifier {
     return sent;
   }
 
-  /// A price quote that needs no internet.
-  Quote localQuote(ParkSession s) => calcQuote(s.entryAt, DateTime.now(), s.size, s.rates ?? lot!.rates, parkingType: s.parkingType);
+  Quote _quoteAt(ParkSession s, DateTime at) =>
+      stayQuote(s.entryAt, at, s.size, s.rates ?? lot!.rates, parkingType: s.parkingType, monthly: s.monthly);
 
-  /// Checks a car out. With a connection it is recorded straight away; without one the amount is worked out
-  /// on the phone and the check-out is sent later with the real time.
+  /// A price quote that needs no internet (includes what is already paid and what is still owed).
+  Quote localQuote(ParkSession s) {
+    final q = _quoteAt(s, s.exitAt ?? DateTime.now());
+    final b = q.amount - s.paidAmount;
+    return Quote(q.minutes, q.blocks, q.ratePerBlock, q.amount, q.nextIncreaseAt, paidAmount: s.paidAmount, balance: b > 0 ? b : 0);
+  }
+
+  /// Records the cash received for a vehicle (parked or already gone) and settles what it owed.
+  Future<PayOutcome> pay(ParkSession s) async {
+    final owed = balanceOf(s);
+    if (pending.isEmpty && !s.pending) {
+      try {
+        final amount = await api.pay(s.id).timeout(const Duration(seconds: 20));
+        await refresh();
+        return PayOutcome(amount, true);
+      } on OfflineException {
+        // fall through: save it on the phone
+      } on TimeoutException {
+        // fall through (if the server did get it, the later send is ignored as "paid in full")
+      }
+    }
+    pending.add(PendingOp(newClientId(), 'pay', {
+      'sessionId': s.id,
+      'plate': s.plate,
+      'at': DateTime.now().toUtc().toIso8601String(),
+      'amount': owed,
+    }));
+    await _saveQueue();
+    notifyListeners();
+    await syncPending().timeout(const Duration(seconds: 25), onTimeout: () {});
+    return PayOutcome(owed, pending.isEmpty);
+  }
+
+  /// Checks a car out = the vehicle has left the parking. This is NOT linked to payment: anything still owed stays on
+  /// the Not Paid list. Without a connection it is saved on the phone and sent later with the real time.
   Future<CheckoutOutcome> checkOut(ParkSession s) async {
     if (pending.isEmpty && !s.pending) {
       try {
@@ -316,7 +509,9 @@ class AppState extends ChangeNotifier {
       }
     }
     final now = DateTime.now();
-    final q = calcQuote(s.entryAt, now, s.size, s.rates ?? lot!.rates, parkingType: s.parkingType);
+    final fee = _quoteAt(s, now);
+    final owing = fee.amount - s.paidAmount;
+    final q = Quote(fee.minutes, fee.blocks, fee.ratePerBlock, fee.amount, null, paidAmount: s.paidAmount, balance: owing > 0 ? owing : 0);
     pending.add(PendingOp(newClientId(), 'checkout', {
       'sessionId': s.id,
       'plate': s.plate,
@@ -347,6 +542,7 @@ class AppState extends ChangeNotifier {
     lot = l;
     _serverParked = [];
     _serverHistory = [];
+    _serverUnpaid = [];
     notifyListeners();
     await refresh();
   }
@@ -358,6 +554,10 @@ class AppState extends ChangeNotifier {
     allLots = [];
     _serverParked = [];
     _serverHistory = [];
+    _serverUnpaid = [];
+    _monthly = {};
+    _parkedCache = null;
+    _historyCache = null;
     pending = [];
     rejectedMsgs = {};
     offline = false;
