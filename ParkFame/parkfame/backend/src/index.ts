@@ -12,6 +12,7 @@ import monthlyRoutes from './routes/monthly';
 import sessionRoutes from './routes/sessions';
 import { HttpError } from './lib/util';
 import { bootstrapFromEnv } from './bootstrap';
+import { migrateDays } from './lib/days';
 
 const app = express();
 const origins = (process.env.CORS_ORIGIN ?? '*').split(',').map((s) => s.trim());
@@ -42,4 +43,5 @@ const port = Number(process.env.PORT ?? 4000);
 app.listen(port, () => {
   console.log(`ParkFame API listening on :${port}`);
   bootstrapFromEnv().catch((e) => console.error('Bootstrap failed:', e.message));
+  migrateDays().catch((e) => console.error('Day migration failed:', e.message)); // gives vehicles already logged in their 18-hour day (runs once)
 });
