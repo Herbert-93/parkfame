@@ -61,6 +61,7 @@ class ParkSession {
   final bool monthly; // a registered monthly car: billed UGX 2,000 per night
   final num paidAmount; // cash received so far (paid when checking in, or collected later)
   final List<Payment> payments;
+  final DateTime? dayStart; // the 18-hour day this vehicle belongs to (starts when a vehicle is logged in)
 
   ParkSession({
     required this.id,
@@ -82,6 +83,7 @@ class ParkSession {
     this.monthly = false,
     this.paidAmount = 0,
     this.payments = const [],
+    this.dayStart,
   });
 
   bool get isDayParking => parkingType == 'day';
@@ -107,6 +109,7 @@ class ParkSession {
         monthly: monthly,
         paidAmount: paidAmount + p.amount,
         payments: [...payments, p],
+        dayStart: dayStart,
       );
 
   /// This record as a finished stay (used while a check-out is waiting to be sent).
@@ -130,6 +133,7 @@ class ParkSession {
         monthly: monthly,
         paidAmount: paidAmount,
         payments: payments,
+        dayStart: dayStart,
       );
 
   String get sizeLabel => size == 'motorcycle' ? 'Bike' : 'Car';
@@ -153,6 +157,7 @@ class ParkSession {
         monthly: (j['monthly'] ?? false) as bool,
         paidAmount: (j['paidAmount'] ?? 0) as num,
         payments: ((j['payments'] ?? <dynamic>[]) as List<dynamic>).map((e) => Payment.fromJson(Map<String, dynamic>.from(e as Map))).toList(),
+        dayStart: j['dayStart'] == null ? null : DateTime.parse(j['dayStart'] as String).toLocal(),
       );
 }
 
