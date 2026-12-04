@@ -25,12 +25,6 @@ IconData sizeIcon(String s) {
   switch (s) {
     case 'motorcycle':
       return Icons.two_wheeler_rounded;
-    case 'medium':
-      return Icons.directions_car_filled_rounded;
-    case 'large':
-      return Icons.airport_shuttle_rounded;
-    case 'truck':
-      return Icons.local_shipping_rounded;
     default:
       return Icons.directions_car_rounded;
   }
