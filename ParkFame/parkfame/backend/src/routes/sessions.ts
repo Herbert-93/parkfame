@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../firebase';
 import { applyFixedRates, stayFee } from '../billing';
 import { RateConfig, VEHICLE_SIZES, PARKING_TYPES, AppUser, ParkingType, VehicleSize } from '../types';
+import { resolveDayStart } from '../lib/days';
 import { asyncH, HttpError, isMonthlyPlate, logAdmin, normalizePlate, serialize, sessionDto } from '../lib/util';
 import { canAccessLot, lotScope, requireSuperAdmin } from '../middleware';
 
@@ -44,7 +45,7 @@ const paidOf = (s: FirebaseFirestore.DocumentData): number => s.paidAmount ?? (s
 const LIST_FIELDS = [
   'lotId', 'lotName', 'plate', 'size', 'parkingType', 'status', 'plateSource', 'detectedPlate', 'ownerName', 'ownerPhone',
   'entryAt', 'backdated', 'syncedLate', 'recordedAt', 'exitAt', 'amount', 'minutes', 'blocks', 'paymentMethod', 'rates',
-  'checkedInBy', 'checkedOutBy', 'monthly', 'paidAmount', 'payments', 'unpaid',
+  'checkedInBy', 'checkedOutBy', 'monthly', 'paidAmount', 'payments', 'unpaid', 'dayStart',
 ];
 
 function assertAccess(u: AppUser, lotId: string) {
@@ -132,10 +133,12 @@ r.post('/check-in', asyncH(async (req, res) => {
   const firstFee = stayFee(entryAt.toMillis(), entryAt.toMillis() + 60_000, body.size, lot.rates as RateConfig, body.parkingType, monthly).amount;
   const paidNow = body.paid ? firstFee : 0;
   const payments = body.paid ? [{ amount: firstFee, at: captured, by: { uid: u.uid, name: u.name } }] : [];
+  // the 18-hour day this vehicle belongs to (starts a new day when the previous one has ended)
+  const dayStart = await resolveDayStart(lotId, entryAt.toMillis());
   const batch = db.batch();
   batch.create(ref, {
     lotId, lotName: lot.name, plate, size: body.size, parkingType: body.parkingType, status: 'parked', monthly,
-    paidAmount: paidNow, payments,
+    paidAmount: paidNow, payments, dayStart,
     plateSource: body.plateSource, detectedPlate: detected,
     ownerName: body.ownerName ?? null, ownerPhone: body.ownerPhone ?? null,
     photoThumb: body.photoBase64 ?? null,
@@ -150,7 +153,7 @@ r.post('/check-in', asyncH(async (req, res) => {
   });
   if (body.paid) {
     batch.set(db.collection('payments').doc(), {
-      sessionId: ref.id, plate, lotId, lotName: lot.name, amount: firstFee, kind: 'check-in', at: captured, by: { uid: u.uid, name: u.name },
+      sessionId: ref.id, plate, lotId, lotName: lot.name, amount: firstFee, kind: 'check-in', at: captured, entryAt, dayStart, by: { uid: u.uid, name: u.name },
     });
   }
   try { await batch.commit(); }
@@ -310,7 +313,7 @@ r.post('/:id/pay', asyncH(async (req, res) => {
     const entry = { amount: owed, at, by: { uid: u.uid, name: u.name } };
     tx.update(ref, { paidAmount: paid + owed, payments: [...(s.payments ?? []), entry], unpaid: false });
     tx.set(db.collection('payments').doc(), {
-      sessionId: ref.id, plate: s.plate, lotId: s.lotId, lotName: s.lotName, amount: owed, kind: 'later', at, by: entry.by,
+      sessionId: ref.id, plate: s.plate, lotId: s.lotId, lotName: s.lotName, amount: owed, kind: 'later', at, entryAt: s.entryAt, dayStart: s.dayStart ?? s.entryAt, by: entry.by,
     });
     tx.set(db.collection('activity').doc(), {
       type: 'PAYMENT',
