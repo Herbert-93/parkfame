@@ -6,6 +6,7 @@ import 'account_screen.dart';
 import 'check_in_screen.dart';
 import 'history_screen.dart';
 import 'home_screen.dart';
+import 'not_paid_screen.dart';
 
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -46,7 +47,7 @@ class _ShellState extends State<Shell> {
       );
     }
     return Scaffold(
-      body: IndexedStack(index: _i, children: const [HomeScreen(), HistoryScreen(), AccountScreen()]),
+      body: IndexedStack(index: _i, children: const [HomeScreen(), NotPaidScreen(), HistoryScreen(), AccountScreen()]),
       floatingActionButton: _i == 0
           ? FloatingActionButton.extended(
               backgroundColor: Brand.accent,
@@ -59,10 +60,14 @@ class _ShellState extends State<Shell> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _i,
         onDestinationSelected: (v) => setState(() => _i = v),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.local_parking_rounded), label: 'Parked'),
-          NavigationDestination(icon: Icon(Icons.receipt_long_rounded), label: 'History'),
-          NavigationDestination(icon: Icon(Icons.person_rounded), label: 'Account'),
+        destinations: [
+          const NavigationDestination(icon: Icon(Icons.local_parking_rounded), label: 'Parked'),
+          NavigationDestination(
+            icon: Badge(isLabelVisible: s.notPaidCount > 0, label: Text('${s.notPaidCount}'), child: const Icon(Icons.money_off_rounded)),
+            label: 'Not Paid',
+          ),
+          const NavigationDestination(icon: Icon(Icons.receipt_long_rounded), label: 'History'),
+          const NavigationDestination(icon: Icon(Icons.person_rounded), label: 'Account'),
         ],
       ),
     );
