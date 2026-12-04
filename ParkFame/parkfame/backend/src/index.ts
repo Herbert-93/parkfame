@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import compression from 'compression';
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
@@ -7,6 +8,7 @@ import './firebase';
 import { requireAuth } from './middleware';
 import adminRoutes from './routes/admin';
 import meRoutes from './routes/me';
+import monthlyRoutes from './routes/monthly';
 import sessionRoutes from './routes/sessions';
 import { HttpError } from './lib/util';
 import { bootstrapFromEnv } from './bootstrap';
@@ -15,6 +17,7 @@ const app = express();
 const origins = (process.env.CORS_ORIGIN ?? '*').split(',').map((s) => s.trim());
 
 app.use(helmet());
+app.use(compression()); // gzip: the lists are ~10x smaller, which matters a lot on slow mobile data
 app.use(cors({ origin: origins.includes('*') ? true : origins }));
 app.use(express.json({ limit: '2mb' }));
 
@@ -23,6 +26,7 @@ app.get('/health', (_req, res) => res.send('ok'));
 
 app.use('/api/me', requireAuth, meRoutes);
 app.use('/api/sessions', requireAuth, sessionRoutes);
+app.use('/api/monthly', requireAuth, monthlyRoutes);
 app.use('/api', requireAuth, adminRoutes);
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
