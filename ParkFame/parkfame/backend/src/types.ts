@@ -1,5 +1,6 @@
-export type VehicleSize = 'motorcycle' | 'small' | 'medium' | 'large' | 'truck';
-export const VEHICLE_SIZES: VehicleSize[] = ['motorcycle', 'small', 'medium', 'large', 'truck'];
+/** Only two kinds of vehicle: bike ('motorcycle') and car ('small'). */
+export type VehicleSize = 'motorcycle' | 'small';
+export const VEHICLE_SIZES: VehicleSize[] = ['motorcycle', 'small'];
 
 /** standard = billed per block; day = flat day-parking fee */
 export type ParkingType = 'standard' | 'day';
