@@ -2,9 +2,9 @@ import { Router } from 'express';
 import { Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { db } from '../firebase';
-import { applyFixedRates, calculateFee } from '../billing';
+import { applyFixedRates, stayFee } from '../billing';
 import { RateConfig, VEHICLE_SIZES, PARKING_TYPES, AppUser, ParkingType, VehicleSize } from '../types';
-import { asyncH, HttpError, logAdmin, normalizePlate, serialize, sessionDto } from '../lib/util';
+import { asyncH, HttpError, isMonthlyPlate, logAdmin, normalizePlate, serialize, sessionDto } from '../lib/util';
 import { canAccessLot, lotScope, requireSuperAdmin } from '../middleware';
 
 const r = Router();
@@ -22,11 +22,30 @@ const checkInSchema = z.object({
   parkingType: z.enum(PARKING_TYPES as [ParkingType, ...ParkingType[]]).default('standard'), // 'day' = flat day-parking fee
   clientId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), // makes retries / offline sync safe (no duplicates)
   capturedAt: z.string().datetime().optional(), // when the phone captured it (offline sync)
+  paid: z.boolean().default(false), // did the customer pay when checking in?
 });
 
 const MAX_OFFLINE_DAYS = 14;
 
 const MAX_BACKDATE_DAYS = 400;
+
+/** Fee for the whole stay up to `endMs` (monthly cars: UGX 2,000 per night). */
+const feeOf = (s: FirebaseFirestore.DocumentData, endMs: number) =>
+  stayFee(s.entryAt.toMillis(), endMs, s.size, s.rates as RateConfig, s.parkingType ?? 'standard', s.monthly === true);
+
+/** Cash received so far. Records from before payment moved to check-in: a finished stay counts as paid. */
+const paidOf = (s: FirebaseFirestore.DocumentData): number => s.paidAmount ?? (s.status === 'exited' ? (s.amount ?? 0) : 0);
+
+/**
+ * Every field the app and the admin panel need, WITHOUT the number-plate photo.
+ * The photo is large (hundreds of KB per vehicle); leaving it out of the lists makes them load many times faster.
+ * Every check-in requires a photo, so the lists simply report hasPhoto = true.
+ */
+const LIST_FIELDS = [
+  'lotId', 'lotName', 'plate', 'size', 'parkingType', 'status', 'plateSource', 'detectedPlate', 'ownerName', 'ownerPhone',
+  'entryAt', 'backdated', 'syncedLate', 'recordedAt', 'exitAt', 'amount', 'minutes', 'blocks', 'paymentMethod', 'rates',
+  'checkedInBy', 'checkedOutBy', 'monthly', 'paidAmount', 'payments', 'unpaid',
+];
 
 function assertAccess(u: AppUser, lotId: string) {
   if (!canAccessLot(u, lotId)) throw new HttpError(403, 'This car belongs to another parking lot');
@@ -42,7 +61,9 @@ r.get('/', asyncH(async (req, res) => {
   if (lotId) q = q.where('lotId', '==', lotId);
   const status = req.query.status as string | undefined;
   if (status === 'parked' || status === 'exited') q = q.where('status', '==', status);
-  const snap = await q.get();
+  // every vehicle that has left with money still owing (this is what the Not Paid screen needs)
+  else if (status === 'unpaid') q = q.where('status', '==', 'exited').where('unpaid', '==', true);
+  const snap = await q.select(...LIST_FIELDS).get();
   const search = normalizePlate(String(req.query.q ?? ''));
   const items = snap.docs
     .filter((d) => !scope || scope.includes(d.data().lotId))
@@ -53,7 +74,7 @@ r.get('/', asyncH(async (req, res) => {
       return tb - ta;
     })
     .slice(0, 300)
-    .map(sessionDto);
+    .map((d) => ({ ...sessionDto(d), hasPhoto: true }));
   res.json(items);
 }));
 
@@ -82,7 +103,7 @@ r.post('/check-in', asyncH(async (req, res) => {
   // Anti-fraud: a scanned plate can never be altered. Only an explicit "manual" entry may differ, and it is flagged.
   if (body.plateSource === 'scan' && plate !== detected) throw new HttpError(400, 'A scanned plate cannot be edited. Retake the photo or use manual entry.');
   const manual = body.plateSource === 'manual';
-  const parked = await db.collection('sessions').where('lotId', '==', lotId).where('status', '==', 'parked').get();
+  const parked = await db.collection('sessions').where('lotId', '==', lotId).where('status', '==', 'parked').select('plate').get();
   if (parked.docs.some((d) => d.data().plate === plate)) throw new HttpError(409, `${plate} is already parked in this lot`);
 
   const ref = sid ? db.collection('sessions').doc(sid) : db.collection('sessions').doc();
@@ -106,9 +127,15 @@ r.post('/check-in', asyncH(async (req, res) => {
   }
   // a car that is physically there must always be recordable, so a late (offline) sync ignores the capacity limit
   if (!syncedLate && parked.size >= lot.capacity) throw new HttpError(409, 'Parking lot is full');
+  const monthly = await isMonthlyPlate(lotId, plate, now.toMillis()); // a registered monthly payer is tagged automatically
+  // Payment is taken at check-in: "paid" means the first block (or first night / flat day fee) was received.
+  const firstFee = stayFee(entryAt.toMillis(), entryAt.toMillis() + 60_000, body.size, lot.rates as RateConfig, body.parkingType, monthly).amount;
+  const paidNow = body.paid ? firstFee : 0;
+  const payments = body.paid ? [{ amount: firstFee, at: captured, by: { uid: u.uid, name: u.name } }] : [];
   const batch = db.batch();
   batch.create(ref, {
-    lotId, lotName: lot.name, plate, size: body.size, parkingType: body.parkingType, status: 'parked',
+    lotId, lotName: lot.name, plate, size: body.size, parkingType: body.parkingType, status: 'parked', monthly,
+    paidAmount: paidNow, payments,
     plateSource: body.plateSource, detectedPlate: detected,
     ownerName: body.ownerName ?? null, ownerPhone: body.ownerPhone ?? null,
     photoThumb: body.photoBase64 ?? null,
@@ -117,10 +144,15 @@ r.post('/check-in', asyncH(async (req, res) => {
     checkedInBy: { uid: u.uid, name: u.name }, checkedOutBy: null,
   });
   batch.set(db.collection('activity').doc(), {
-    type: 'CHECK_IN', message: `${u.name} checked in ${plate} (${lot.rates.sizes[body.size].label})${body.parkingType === 'day' ? ' [DAY PARKING]' : ''}${manual ? ' [MANUAL ENTRY - scan not used]' : ''}${backdated ? ` [BACK-DATED: parked since ${entryAt.toDate().toISOString()}]` : ''}${syncedLate ? ` [RECORDED OFFLINE at ${captured.toDate().toISOString()}, synced later]` : ''}`,
+    type: 'CHECK_IN', message: `${u.name} checked in ${plate} (${lot.rates.sizes[body.size].label})${body.parkingType === 'day' ? ' [DAY PARKING]' : ''}${monthly ? ' [MONTHLY]' : ''}${body.paid ? ` [PAID UGX ${firstFee.toLocaleString('en-US')}]` : ' [NOT PAID]'}${manual ? ' [MANUAL ENTRY - scan not used]' : ''}${backdated ? ` [BACK-DATED: parked since ${entryAt.toDate().toISOString()}]` : ''}${syncedLate ? ` [RECORDED OFFLINE at ${captured.toDate().toISOString()}, synced later]` : ''}`,
     flagged: manual || backdated,
     sessionId: ref.id, plate, userId: u.uid, userName: u.name, lotId, lotName: lot.name, at: captured,
   });
+  if (body.paid) {
+    batch.set(db.collection('payments').doc(), {
+      sessionId: ref.id, plate, lotId, lotName: lot.name, amount: firstFee, kind: 'check-in', at: captured, by: { uid: u.uid, name: u.name },
+    });
+  }
   try { await batch.commit(); }
   catch (e) {
     if (sid && (e as { code?: number }).code === 6) return res.status(200).json(sessionDto(await ref.get())); // two retries raced: keep the first
@@ -167,8 +199,9 @@ r.patch('/:id', requireSuperAdmin, asyncH(async (req, res) => {
   // a finished session keeps its amount in sync with the corrected details
   if (s.status === 'exited' && (upd.size !== undefined || upd.entryAt !== undefined)) {
     const entry = (upd.entryAt as Timestamp | undefined) ?? s.entryAt;
-    const q = calculateFee(entry.toMillis(), s.exitAt.toMillis(), (upd.size as VehicleSize | undefined) ?? s.size, s.rates as RateConfig, s.parkingType ?? 'standard');
+    const q = stayFee(entry.toMillis(), s.exitAt.toMillis(), (upd.size as VehicleSize | undefined) ?? s.size, s.rates as RateConfig, s.parkingType ?? 'standard', s.monthly === true);
     upd.amount = q.amount; upd.minutes = q.minutes; upd.blocks = q.blocks;
+    upd.unpaid = q.amount - paidOf(s) > 0;
   }
   await ref.update(upd);
   await logAdmin(req.user!, `edited the record of ${s.plate}${upd.plate && upd.plate !== s.plate ? ` (now ${upd.plate})` : ''}`, { plate: (upd.plate as string) ?? s.plate, sessionId: ref.id, lotId: s.lotId, lotName: s.lotName });
@@ -199,14 +232,15 @@ r.get('/:id/quote', asyncH(async (req, res) => {
   if (!snap.exists) throw new HttpError(404, 'Not found');
   const s = snap.data()!;
   assertAccess(req.user!, s.lotId);
-  res.json(calculateFee(s.entryAt.toMillis(), Date.now(), s.size, s.rates as RateConfig, s.parkingType ?? 'standard'));
+  const q = feeOf(s, s.status === 'exited' && s.exitAt ? s.exitAt.toMillis() : Date.now());
+  const paid = paidOf(s);
+  res.json({ ...q, paidAmount: paid, balance: Math.max(0, q.amount - paid) });
 }));
 
-// ---- check-out ------------------------------------------------------------
+// ---- check-out: the vehicle has left. It is NOT linked to payment; any money still owing stays on the Not Paid list ----
 r.post('/:id/check-out', asyncH(async (req, res) => {
-  const paymentMethod = 'cash'; // cash-only operation
   const u = req.user!;
-  // exitAt = when the phone really collected the cash (only differs from "now" when the phone was offline)
+  // exitAt = when the vehicle really left (only differs from "now" when the phone was offline)
   const body = z.object({ exitAt: z.string().datetime().optional() }).parse(req.body ?? {});
   const ref = db.collection('sessions').doc(req.params.id);
 
@@ -227,20 +261,65 @@ r.post('/:id/check-out', asyncH(async (req, res) => {
       exitAt = Timestamp.fromMillis(Math.min(t, now.toMillis()));
       late = t < now.toMillis() - 2 * 60_000;
     }
-    const q = calculateFee(s.entryAt.toMillis(), exitAt.toMillis(), s.size, s.rates as RateConfig, s.parkingType ?? 'standard');
+    const q = feeOf(s, exitAt.toMillis());
+    const paid = paidOf(s);
+    const balance = Math.max(0, q.amount - paid);
     tx.update(ref, {
       status: 'exited', exitAt, amount: q.amount, minutes: q.minutes, blocks: q.blocks,
-      paymentMethod, checkedOutBy: { uid: u.uid, name: u.name }, ...(late ? { syncedLate: true } : {}),
+      paidAmount: paid, unpaid: balance > 0,
+      checkedOutBy: { uid: u.uid, name: u.name }, ...(late ? { syncedLate: true } : {}),
     });
     tx.set(db.collection('activity').doc(), {
       type: 'CHECK_OUT',
-      message: `${u.name} checked out ${s.plate} - UGX ${q.amount.toLocaleString('en-US')} (cash)${late ? ` [RECORDED OFFLINE at ${exitAt.toDate().toISOString()}, synced later]` : ''}`,
-      sessionId: ref.id, plate: s.plate, amount: q.amount, userId: u.uid, userName: u.name,
+      message: `${u.name} checked out ${s.plate} (left the parking)${balance > 0 ? ` [NOT PAID: UGX ${balance.toLocaleString('en-US')} still owing]` : ''}${late ? ` [RECORDED OFFLINE at ${exitAt.toDate().toISOString()}, synced later]` : ''}`,
+      sessionId: ref.id, plate: s.plate, userId: u.uid, userName: u.name,
       lotId: s.lotId, lotName: s.lotName, at: exitAt,
     });
-    return q;
+    return { ...q, paidAmount: paid, balance };
   });
-  res.json(serialize({ ...out, paymentMethod }));
+  res.json(serialize(out));
+}));
+
+// ---- pay: records cash received for a vehicle (parked or already gone). Settles everything owed up to that moment ----
+r.post('/:id/pay', asyncH(async (req, res) => {
+  const u = req.user!;
+  // `at` = when the phone really received the cash (only differs from "now" when the phone was offline)
+  const body = z.object({ at: z.string().datetime().optional() }).parse(req.body ?? {});
+  const ref = db.collection('sessions').doc(req.params.id);
+
+  const out = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new HttpError(404, 'Not found');
+    const s = snap.data()!;
+    assertAccess(u, s.lotId);
+    const now = Timestamp.now();
+    let at = now;
+    let late = false;
+    if (body.at) {
+      const t = new Date(body.at).getTime();
+      if (t > now.toMillis() + 5 * 60_000) throw new HttpError(400, 'Payment time cannot be in the future');
+      if (t < now.toMillis() - MAX_OFFLINE_DAYS * 86400_000) throw new HttpError(400, `Offline records older than ${MAX_OFFLINE_DAYS} days cannot be synced`);
+      if (t < s.entryAt.toMillis()) throw new HttpError(400, 'Payment time cannot be before the check-in time');
+      at = Timestamp.fromMillis(Math.min(t, now.toMillis()));
+      late = t < now.toMillis() - 2 * 60_000;
+    }
+    const q = feeOf(s, s.status === 'exited' && s.exitAt ? s.exitAt.toMillis() : at.toMillis());
+    const paid = paidOf(s);
+    const owed = Math.max(0, q.amount - paid);
+    if (owed <= 0) throw new HttpError(409, 'This vehicle has already been paid in full');
+    const entry = { amount: owed, at, by: { uid: u.uid, name: u.name } };
+    tx.update(ref, { paidAmount: paid + owed, payments: [...(s.payments ?? []), entry], unpaid: false });
+    tx.set(db.collection('payments').doc(), {
+      sessionId: ref.id, plate: s.plate, lotId: s.lotId, lotName: s.lotName, amount: owed, kind: 'later', at, by: entry.by,
+    });
+    tx.set(db.collection('activity').doc(), {
+      type: 'PAYMENT',
+      message: `${u.name} received UGX ${owed.toLocaleString('en-US')} cash from ${s.plate}${late ? ` [RECORDED OFFLINE at ${at.toDate().toISOString()}, synced later]` : ''}`,
+      sessionId: ref.id, plate: s.plate, amount: owed, userId: u.uid, userName: u.name, lotId: s.lotId, lotName: s.lotName, at,
+    });
+    return { amount: owed, paidAmount: paid + owed, balance: 0 };
+  });
+  res.json(out);
 }));
 
 export default r;
