@@ -7,11 +7,8 @@ const blank = (): Omit<Lot, 'id'> => ({
   rates: {
     currency: 'UGX', blockHours: 12, graceMinutes: 10, overstayHours: 6, bikeLongStayDays: 30, bikeLongStayBlockHours: 24,
     sizes: {
-      motorcycle: { label: 'Motorcycle', ratePerBlock: 1000 },
-      small: { label: 'Small car', ratePerBlock: 2000 },
-      medium: { label: 'Medium / Saloon', ratePerBlock: 2000 },
-      large: { label: 'SUV / Van', ratePerBlock: 2000 },
-      truck: { label: 'Truck / Bus', ratePerBlock: 20000 },
+      motorcycle: { label: 'Bike', ratePerBlock: 1000 },
+      small: { label: 'Car', ratePerBlock: 2000 },
     },
   },
 });
@@ -93,8 +90,8 @@ export default function Rates() {
           <h3>Rate per block (UGX)</h3>
           {SIZES.map((s) => (
             <div className="row2" key={s}>
-              <label>Name<input className="input" value={draft.rates.sizes[s].label} onChange={(e) => setRates((r) => { r.sizes[s].label = e.target.value; })} /></label>
-              <label>Amount{FIXED_RATES[s] !== undefined && ' (fixed)'}<input className="input" type="number" min={0} step={500} disabled={FIXED_RATES[s] !== undefined} value={FIXED_RATES[s] ?? draft.rates.sizes[s].ratePerBlock} onChange={(e) => setRates((r) => { r.sizes[s].ratePerBlock = +e.target.value; })} /></label>
+              <label>Vehicle<input className="input" value={s === 'motorcycle' ? 'Bike' : 'Car'} disabled /></label>
+              <label>Amount (fixed)<input className="input" type="number" value={FIXED_RATES[s]} disabled /></label>
             </div>
           ))}
           <p className="muted small-t">Bikes are fixed at UGX 1,000 and cars at UGX 2,000 per block. Day parking is a flat {money(DAY_PARKING_FLAT)} for any vehicle.</p>
@@ -106,7 +103,7 @@ export default function Rates() {
         <div className="card">
           <div className="card-h"><h3>Price preview</h3>
             <select className="input slim" value={previewSize} onChange={(e) => setPreviewSize(e.target.value as Size)}>
-              {SIZES.map((s) => <option key={s} value={s}>{draft.rates.sizes[s].label}</option>)}
+              {SIZES.map((s) => <option key={s} value={s}>{s === 'motorcycle' ? 'Bike' : 'Car'}</option>)}
             </select>
           </div>
           <table>
