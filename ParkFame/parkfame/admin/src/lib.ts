@@ -14,17 +14,17 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
   return data as T;
 }
 
-export type Size = 'motorcycle' | 'small' | 'medium' | 'large' | 'truck';
-export const SIZES: Size[] = ['motorcycle', 'small', 'medium', 'large', 'truck'];
+export type Size = 'motorcycle' | 'small'; // bike and car only
+export const SIZES: Size[] = ['motorcycle', 'small'];
 export interface Rates { currency: 'UGX'; blockHours: number; graceMinutes: number; overstayHours?: number; bikeLongStayDays?: number; bikeLongStayBlockHours?: number; sizes: Record<Size, { label: string; ratePerBlock: number }> }
 export interface Lot { id: string; name: string; address: string; capacity: number; active: boolean; rates: Rates }
 export interface Session {
   id: string; lotId: string; lotName: string; plate: string; size: Size; status: 'parked' | 'exited';
   ownerName?: string | null; ownerPhone?: string | null; hasPhoto: boolean;
   entryAt: string; exitAt?: string | null; amount?: number | null; minutes?: number | null; blocks?: number | null;
-  paymentMethod?: string | null; backdated?: boolean; parkingType?: ParkingType; plateSource?: 'scan' | 'manual'; detectedPlate?: string | null; rates: Rates; checkedInBy?: { name: string }; checkedOutBy?: { name: string } | null;
+  paymentMethod?: string | null; backdated?: boolean; monthly?: boolean; paidAmount?: number; unpaid?: boolean; parkingType?: ParkingType; plateSource?: 'scan' | 'manual'; detectedPlate?: string | null; rates: Rates; checkedInBy?: { name: string }; checkedOutBy?: { name: string } | null;
 }
-export interface Activity { id: string; type: 'CHECK_IN' | 'CHECK_OUT' | 'LOGIN' | 'ADMIN'; message: string; plate?: string; userName: string; lotName?: string; at: string }
+export interface Activity { id: string; type: 'CHECK_IN' | 'CHECK_OUT' | 'PAYMENT' | 'LOGIN' | 'ADMIN'; message: string; plate?: string; userName: string; lotName?: string; at: string }
 
 export const money = (n?: number | null) => `UGX ${Math.round(n ?? 0).toLocaleString('en-US')}`;
 export const fmtDateTime = (iso?: string | null) =>
@@ -33,8 +33,8 @@ export function duration(mins: number) {
   const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
   return [d ? `${d}d` : '', h ? `${h}h` : '', `${m}m`].filter(Boolean).join(' ');
 }
-/** Fixed tariff, enforced by the server. Lorry / truck is not part of it and stays editable. */
-export const FIXED_RATES: Partial<Record<Size, number>> = { motorcycle: 1000, small: 2000, medium: 2000, large: 2000 };
+/** Fixed tariff, enforced by the server: bike 1,000 and car 2,000 per block. */
+export const FIXED_RATES: Record<Size, number> = { motorcycle: 1000, small: 2000 };
 export const DAY_PARKING_FLAT = 1000;
 export const LONG_STAY_DAYS = 30;
 export type ParkingType = 'standard' | 'day';
@@ -44,7 +44,7 @@ export function calcFee(entryMs: number, exitMs: number, size: Size, cfg: Rates,
   const minutes = Math.max(0, Math.ceil((exitMs - entryMs) / 60000));
   if (parkingType === 'day') return { minutes, blocks: 1, amount: DAY_PARKING_FLAT };
   if (minutes <= cfg.graceMinutes) return { minutes, blocks: 0, amount: 0 };
-  const rate = FIXED_RATES[size] ?? cfg.sizes[size].ratePerBlock;
+  const rate = FIXED_RATES[size] ?? FIXED_RATES.small; // older records of other vehicle types bill as a car
   const blockMin = cfg.blockHours * 60;
   const windowMin = Math.round((cfg.overstayHours ?? 6) * 60);
   const longMin = 24 * 60;
@@ -54,6 +54,23 @@ export function calcFee(entryMs: number, exitMs: number, size: Size, cfg: Rates,
   const longBlocks = minutes > paidUntil + windowMin ? Math.ceil((minutes - paidUntil - windowMin) / longMin) : 0;
   const blocks = Math.min(stdBlocks, stdMax) + longBlocks;
   return { minutes, blocks, amount: blocks * rate };
+}
+
+/** A monthly car pays this much for every night (every started 24 hours). */
+export const MONTHLY_NIGHT_RATE = 2000;
+
+/**
+ * Fee for a whole stay (same as the backend `stayFee`). Customers pay when they check in, so the first block is
+ * always due: no free grace and never less than one block. Monthly cars: UGX 2,000 per night.
+ */
+export function stayFee(entryMs: number, endMs: number, size: Size, cfg: Rates, parkingType: ParkingType = 'standard', monthly = false) {
+  const end = Math.max(endMs, entryMs + 60000);
+  if (monthly && parkingType !== 'day') {
+    const minutes = Math.ceil((end - entryMs) / 60000);
+    const nights = Math.max(1, Math.ceil(minutes / 1440));
+    return { minutes, blocks: nights, amount: nights * MONTHLY_NIGHT_RATE };
+  }
+  return calcFee(entryMs, end, size, { ...cfg, graceMinutes: 0 }, parkingType);
 }
 
 /** Auto-refreshing fetch: the admin sees mobile-app activity within seconds */
