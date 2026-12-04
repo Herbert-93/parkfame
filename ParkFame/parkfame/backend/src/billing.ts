@@ -5,16 +5,14 @@ export const DEFAULT_OVERSTAY_HOURS = 6;
 /**
  * Fixed tariff (UGX), enforced by the server everywhere so it cannot be changed from the admin panel
  * and old rates stored in the database are ignored:
- *   - Bike (motorcycle):          1,000 per billing block
- *   - Car (small, medium, large): 2,000 per billing block
- *   - Day parking:                1,000 flat, any vehicle
- * Lorry / truck is not part of this tariff and keeps its configured rate.
+ *   - Bike: 1,000 per billing block
+ *   - Car:  2,000 per billing block
+ *   - Day parking: 1,000 flat, any vehicle
+ * There are only bikes and cars. Any older record of another vehicle type is billed as a car.
  */
-export const FIXED_RATES: Partial<Record<VehicleSize, number>> = {
+export const FIXED_RATES: Record<VehicleSize, number> = {
   motorcycle: 1000,
   small: 2000,
-  medium: 2000,
-  large: 2000,
 };
 export const DAY_PARKING_FLAT = 1000;
 
@@ -25,9 +23,11 @@ export const LONG_STAY_BLOCK_HOURS = 24;
 /** Copy of `cfg` with the fixed tariff and the 30-day / 24-hour long-stay rule applied. Safe on any stored rates. */
 export function applyFixedRates(cfg: RateConfig): RateConfig {
   const out: RateConfig = JSON.parse(JSON.stringify(cfg));
-  for (const [size, rate] of Object.entries(FIXED_RATES) as [VehicleSize, number][]) {
-    if (out.sizes[size]) out.sizes[size].ratePerBlock = rate;
-  }
+  // only bike and car exist; anything else stored in the database (lorry, SUV ...) is dropped
+  out.sizes = {
+    motorcycle: { label: 'Bike', ratePerBlock: FIXED_RATES.motorcycle },
+    small: { label: 'Car', ratePerBlock: FIXED_RATES.small },
+  };
   out.bikeLongStayDays = LONG_STAY_DAYS;
   out.bikeLongStayBlockHours = LONG_STAY_BLOCK_HOURS;
   return out;
@@ -41,11 +41,8 @@ export const defaultRates = (): RateConfig => ({
   bikeLongStayDays: LONG_STAY_DAYS,
   bikeLongStayBlockHours: LONG_STAY_BLOCK_HOURS,
   sizes: {
-    motorcycle: { label: 'Motorcycle', ratePerBlock: 1000 },
-    small: { label: 'Small car', ratePerBlock: 2000 },
-    medium: { label: 'Medium / Saloon', ratePerBlock: 2000 },
-    large: { label: 'SUV / Van', ratePerBlock: 2000 },
-    truck: { label: 'Truck / Bus', ratePerBlock: 20000 },
+    motorcycle: { label: 'Bike', ratePerBlock: 1000 },
+    small: { label: 'Car', ratePerBlock: 2000 },
   },
 });
 
@@ -75,7 +72,7 @@ export function calculateFee(entryMs: number, exitMs: number, size: VehicleSize,
   }
 
   const cfg = applyFixedRates(rawCfg);
-  const ratePerBlock = cfg.sizes[size].ratePerBlock;
+  const ratePerBlock = (cfg.sizes[size] ?? cfg.sizes.small).ratePerBlock; // older records of other vehicle types bill as a car
   const blockMin = cfg.blockHours * 60;
   const windowMin = Math.round((cfg.overstayHours ?? DEFAULT_OVERSTAY_HOURS) * 60);
   const longMin = LONG_STAY_BLOCK_HOURS * 60;
@@ -95,4 +92,27 @@ export function calculateFee(entryMs: number, exitMs: number, size: VehicleSize,
   const blocks = blocksStd + longBlocks;
   const next = blocksStd >= stdMax ? paidUntil + windowMin + longBlocks * longMin : blocksStd * blockMin + windowMin;
   return { minutes, blocks, ratePerBlock, amount: blocks * ratePerBlock, nextIncreaseAt: at(next), longBlocks, parkingType };
+}
+
+/** A monthly car pays this much for every night (every started 24 hours). */
+export const MONTHLY_NIGHT_RATE = 2000;
+
+/**
+ * The fee for a whole stay. Customers pay when they check in, so the first block is always due:
+ * the free grace period no longer applies and a vehicle is never charged less than one block.
+ *  - Monthly car: MONTHLY_NIGHT_RATE for every started 24 hours (night).
+ *  - Day parking: flat fee.
+ *  - Everything else: the normal block rules (calculateFee).
+ */
+export function stayFee(entryMs: number, endMs: number, size: VehicleSize, rawCfg: RateConfig, parkingType: ParkingType = 'standard', monthly = false): Quote {
+  const end = Math.max(endMs, entryMs + 60_000);
+  if (monthly && parkingType !== 'day') {
+    const minutes = Math.ceil((end - entryMs) / 60000);
+    const nights = Math.max(1, Math.ceil(minutes / 1440));
+    return {
+      minutes, blocks: nights, ratePerBlock: MONTHLY_NIGHT_RATE, amount: nights * MONTHLY_NIGHT_RATE,
+      nextIncreaseAt: new Date(entryMs + nights * 1440 * 60000).toISOString(), parkingType,
+    };
+  }
+  return calculateFee(entryMs, end, size, { ...rawCfg, graceMinutes: 0 }, parkingType);
 }
