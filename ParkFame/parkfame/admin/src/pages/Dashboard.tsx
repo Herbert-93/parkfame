@@ -24,13 +24,13 @@ export default function Dashboard() {
         <div className="card kpi"><span>Cars parked now</span><b>{s?.parkedNow ?? '–'}</b></div>
         <div className="card kpi"><span>Check-ins today</span><b>{s?.checkInsToday ?? '–'}</b></div>
         <div className="card kpi"><span>Vehicles left today</span><b>{s?.checkOutsToday ?? '–'}</b></div>
-        <div className="card kpi accent"><span>Cash collected today</span><b>{money(s?.revenueToday)}</b></div>
+        <div className="card kpi accent"><span>Cash received – current day (18 h)</span><b>{money(s?.revenueToday)}</b></div>
         <div className="card kpi warn"><span>Manual plate entries today</span><b>{s?.manualEntriesToday ?? '–'}</b></div>
       </section>
 
       <section className="grid2">
         <div className="card">
-          <div className="card-h"><h3>Cash received – last 7 days</h3><span className="muted">{money(s?.revenue7d)}</span></div>
+          <div className="card-h"><h3>Cash received by day – last 7 days</h3><span className="muted">{money(s?.revenue7d)}</span></div>
           <div className="bars">
             {s?.series.map((d) => (
               <div key={d.date} className="bar-col" title={`${d.date}: ${money(d.revenue)} (${d.count} payments)`}>
@@ -58,12 +58,12 @@ export default function Dashboard() {
       </section>
 
       <section className="card">
-        <div className="card-h"><h3>Cash received today, per attendant</h3><span className="muted">Compare with the cash each attendant hands over</span></div>
+        <div className="card-h"><h3>Cash received this day (18 h), per attendant</h3><span className="muted">Compare with the cash each attendant hands over</span></div>
         <table>
           <thead><tr><th>Attendant</th><th>Payments taken</th><th>Cash to hand over</th></tr></thead>
           <tbody>
             {s?.byAttendant.map((a) => <tr key={a.name}><td><b>{a.name}</b></td><td>{a.cars}</td><td><b>{money(a.revenue)}</b></td></tr>)}
-            {s && !s.byAttendant.length && <tr><td colSpan={3} className="empty">No payments yet today.</td></tr>}
+            {s && !s.byAttendant.length && <tr><td colSpan={3} className="empty">No payments yet this day.</td></tr>}
           </tbody>
         </table>
       </section>
