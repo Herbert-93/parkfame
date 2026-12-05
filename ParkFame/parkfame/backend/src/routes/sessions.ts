@@ -306,14 +306,28 @@ r.post('/:id/check-out', asyncH(async (req, res) => {
 r.post('/:id/pay', asyncH(async (req, res) => {
   const u = req.user!;
   // `at` = when the phone really received the cash (only differs from "now" when the phone was offline)
-  const body = z.object({ at: z.string().datetime().optional() }).parse(req.body ?? {});
+  // `amount` = how much was received (optional: leave it out for the full balance). Paying part of it is allowed;
+  // the rest stays owing. `clientId` makes a retry safe (the same payment is never recorded twice).
+  const body = z.object({
+    at: z.string().datetime().optional(),
+    amount: z.number().positive().max(1_000_000_000).optional(),
+    clientId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
+  }).parse(req.body ?? {});
   const ref = db.collection('sessions').doc(req.params.id);
+  const payRef = body.clientId ? db.collection('payments').doc(`p_${body.clientId}`) : db.collection('payments').doc();
 
   const out = await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
+    const dup = body.clientId ? await tx.get(payRef) : null;
     if (!snap.exists) throw new HttpError(404, 'Not found');
     const s = snap.data()!;
     assertAccess(u, s.lotId);
+    if (dup && dup.exists) {
+      // this exact payment was already recorded (a retry): report it again instead of recording it twice
+      const paidNow = paidOf(s);
+      const total = feeOf(s, s.status === 'exited' && s.exitAt ? s.exitAt.toMillis() : Date.now()).amount;
+      return { amount: dup.data()!.amount as number, paidAmount: paidNow, balance: Math.max(0, total - paidNow) };
+    }
     const now = Timestamp.now();
     let at = now;
     let late = false;
@@ -329,17 +343,20 @@ r.post('/:id/pay', asyncH(async (req, res) => {
     const paid = paidOf(s);
     const owed = Math.max(0, q.amount - paid);
     if (owed <= 0) throw new HttpError(409, 'This vehicle has already been paid in full');
-    const entry = { amount: owed, at, by: { uid: u.uid, name: u.name } };
-    tx.update(ref, { paidAmount: paid + owed, payments: [...(s.payments ?? []), entry], unpaid: false });
-    tx.set(db.collection('payments').doc(), {
-      sessionId: ref.id, plate: s.plate, lotId: s.lotId, lotName: s.lotName, amount: owed, kind: 'later', at, entryAt: s.entryAt, dayStart: s.dayStart ?? s.entryAt, by: entry.by,
+    const received = body.amount !== undefined ? Math.min(Math.round(body.amount), owed) : owed; // never more than what is owed
+    if (received <= 0) throw new HttpError(400, 'Enter an amount greater than zero');
+    const remaining = owed - received;
+    const entry = { amount: received, at, by: { uid: u.uid, name: u.name } };
+    tx.update(ref, { paidAmount: paid + received, payments: [...(s.payments ?? []), entry], unpaid: remaining > 0 });
+    tx.set(payRef, {
+      sessionId: ref.id, plate: s.plate, lotId: s.lotId, lotName: s.lotName, amount: received, kind: 'later', at, entryAt: s.entryAt, dayStart: s.dayStart ?? s.entryAt, by: entry.by,
     });
     tx.set(db.collection('activity').doc(), {
       type: 'PAYMENT',
-      message: `${u.name} received UGX ${owed.toLocaleString('en-US')} cash from ${s.plate}${late ? ` [RECORDED OFFLINE at ${at.toDate().toISOString()}, synced later]` : ''}`,
-      sessionId: ref.id, plate: s.plate, amount: owed, userId: u.uid, userName: u.name, lotId: s.lotId, lotName: s.lotName, at,
+      message: `${u.name} received UGX ${received.toLocaleString('en-US')} cash from ${s.plate}${remaining > 0 ? ` [PART PAYMENT: UGX ${remaining.toLocaleString('en-US')} still owing]` : ''}${late ? ` [RECORDED OFFLINE at ${at.toDate().toISOString()}, synced later]` : ''}`,
+      sessionId: ref.id, plate: s.plate, amount: received, userId: u.uid, userName: u.name, lotId: s.lotId, lotName: s.lotName, at,
     });
-    return { amount: owed, paidAmount: paid + owed, balance: 0 };
+    return { amount: received, paidAmount: paid + received, balance: remaining };
   });
   clearCache();
   res.json(out);
