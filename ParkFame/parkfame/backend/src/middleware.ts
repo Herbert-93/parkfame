@@ -2,6 +2,9 @@ import { NextFunction, Request, Response } from 'express';
 import { auth, db } from './firebase';
 import { AppUser } from './types';
 
+/** Accounts are remembered for 30 seconds: every request used to cost one database read just to look up the user. */
+const userCache = new Map<string, { at: number; data: Omit<AppUser, 'uid'> }>();
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const h = req.headers.authorization;
   if (!h?.startsWith('Bearer ')) return res.status(401).json({ error: 'Missing token' });
@@ -13,9 +16,17 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
   try {
-    const snap = await db.collection('users').doc(uid).get();
-    if (!snap.exists) return res.status(403).json({ error: 'Account is not registered in ParkFame' });
-    const data = snap.data() as Omit<AppUser, 'uid'>;
+    const hit = userCache.get(uid);
+    let data: Omit<AppUser, 'uid'>;
+    if (hit && Date.now() - hit.at < 30_000) {
+      data = hit.data;
+    } else {
+      const snap = await db.collection('users').doc(uid).get();
+      if (!snap.exists) return res.status(403).json({ error: 'Account is not registered in ParkFame' });
+      data = snap.data() as Omit<AppUser, 'uid'>;
+      if (userCache.size > 200) userCache.clear();
+      userCache.set(uid, { at: Date.now(), data });
+    }
     if (data.active === false) return res.status(403).json({ error: 'Account disabled' });
     const user: AppUser = { uid, ...data };
     // An admin tied to one lot (lotId set, no lotIds list) is a lot admin, never a main admin.
