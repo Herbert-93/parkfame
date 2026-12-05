@@ -44,9 +44,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final q = _search.text.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
-    final list = s.parked.where((x) => x.plate.contains(q)).toList();
+    final list = s.parkedScreen.where((x) => x.plate.contains(q)).toList();
     final lot = s.lot!;
-    final pct = (s.parked.length / lot.capacity).clamp(0.0, 1.0);
+    final pct = (s.parkedScreen.length / lot.capacity).clamp(0.0, 1.0);
 
     return SafeArea(
       child: RefreshIndicator(
@@ -96,7 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
                 const SizedBox(height: 18),
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  Text('${s.parked.length} of ${lot.capacity} spaces taken', style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text('${s.parkedScreen.length} of ${lot.capacity} spaces taken', style: const TextStyle(fontWeight: FontWeight.w600)),
                   Text('${s.checkOutsToday} left today', style: const TextStyle(color: Color(0xFF9FB0CF), fontSize: 12)),
                 ]),
                 const SizedBox(height: 8),
@@ -121,6 +121,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 18),
             Text('Parked now · ${list.length}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            if (q.isEmpty && s.movedToNotPaidCount > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  '${s.movedToNotPaidCount} unpaid ${s.movedToNotPaidCount == 1 ? 'vehicle' : 'vehicles'} from an earlier day ${s.movedToNotPaidCount == 1 ? 'is' : 'are'} on the Not Paid screen.',
+                  style: const TextStyle(color: Brand.amber, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
             const SizedBox(height: 10),
             if (s.error != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(s.error!, style: const TextStyle(color: Brand.danger))),
             if (list.isEmpty)
