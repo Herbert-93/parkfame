@@ -104,17 +104,70 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     );
   }
 
-  /// Cash received for this vehicle (it is parked or has already left).
+  /// Asks how much cash was received (the full balance by default; paying only part of it is fine).
+  Future<num?> _askAmount(num owed) {
+    final c = TextEditingController(text: owed.round().toString());
+    String? bad;
+    return showDialog<num>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('Amount received'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Owed: ${ugx(owed)}', style: const TextStyle(color: Brand.muted)),
+            const SizedBox(height: 10),
+            TextField(
+              controller: c,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(labelText: 'Cash received (UGX)', errorText: bad),
+            ),
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, children: [
+              ActionChip(label: const Text('Half'), onPressed: () => setD(() => c.text = (owed / 2).round().toString())),
+              ActionChip(label: const Text('Full'), onPressed: () => setD(() => c.text = owed.round().toString())),
+            ]),
+            const SizedBox(height: 6),
+            const Text('If the customer pays only part, the rest stays on the Not Paid list.', style: TextStyle(color: Brand.muted, fontSize: 12)),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () {
+                final v = num.tryParse(c.text.replaceAll(RegExp(r'[^0-9]'), ''));
+                if (v == null || v <= 0) return setD(() => bad = 'Enter an amount');
+                if (v > owed) return setD(() => bad = 'More than the ${ugx(owed)} owed');
+                Navigator.pop(ctx, v);
+              },
+              child: const Text('Record payment'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Cash received for this vehicle (it is parked or has already left). Full or part payment.
   Future<void> _collect() async {
+    final owing = _owed;
+    final amount = await _askAmount(owing);
+    if (amount == null || !mounted) return;
     setState(() {
       _busy = true;
       _err = null;
     });
     final state = context.read<AppState>();
     try {
-      final out = await state.pay(s);
+      final out = await state.pay(s, amount: amount);
       if (!mounted) return;
-      await _sheet(title: 'Payment recorded', big: ugx(out.amount), bigColor: Brand.accent, line: 'Cash received for ${s.plate}', sent: out.sent);
+      final left = owing - out.amount;
+      await _sheet(
+        title: 'Payment recorded',
+        big: ugx(out.amount),
+        bigColor: Brand.accent,
+        line: left > 0 ? 'Part payment from ${s.plate} · still owes ${ugx(left)}' : 'Cash received for ${s.plate} · paid in full',
+        sent: out.sent,
+      );
       if (mounted) Navigator.pop(context);
     } catch (e) {
       setState(() => _err = e.toString());
@@ -218,7 +271,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             FilledButton.icon(
               onPressed: _busy ? null : _collect,
               icon: const Icon(Icons.payments_rounded),
-              label: Text('Collect ${ugx(owed)}'),
+              label: Text('Collect (owes ${ugx(owed)})'),
             ),
             const SizedBox(height: 10),
           ],
@@ -239,7 +292,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             FilledButton.icon(
               onPressed: _busy ? null : _collect,
               icon: _busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5)) : const Icon(Icons.payments_rounded),
-              label: Text('Collect ${ugx(owed)}'),
+              label: Text('Collect (owes ${ugx(owed)})'),
             ),
           ],
         ],
