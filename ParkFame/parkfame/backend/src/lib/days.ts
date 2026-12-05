@@ -11,6 +11,7 @@ import { db } from '../firebase';
  */
 export const DAY_HOURS = 18;
 export const DAY_MS = DAY_HOURS * 3600_000;
+const DAY_MS_ALL = 86400_000; // 24 hours (used for 'the last 8 days')
 
 /** Which day does a vehicle logged in at `entryMs` belong to? Starts a new day when the last one has ended. */
 export async function resolveDayStart(lotId: string, entryMs: number): Promise<Timestamp> {
@@ -43,22 +44,33 @@ export async function resolveDayStart(lotId: string, entryMs: number): Promise<T
 }
 
 /**
- * Runs once (on server start): gives every vehicle that is already logged in, and every past record, its 18-hour day,
- * worked out from its own check-in time. Nothing is deleted or re-billed; only the `dayStart` label is added.
+ * Runs once (on server start): gives the vehicles that are already logged in, and the records of the last 8 days,
+ * their 18-hour day, worked out from each vehicle's own check-in time. Nothing is deleted or re-billed; only the
+ * `dayStart` label is added. It reads only the last 8 days and never retries more than once every 12 hours,
+ * so it cannot use up the database quota.
  */
 export async function migrateDays(): Promise<void> {
   const flag = db.collection('meta').doc('dayWindows');
-  if ((await flag.get()).exists) return;
+  const fd = (await flag.get()).data();
+  if (fd?.doneAt) return;
+  if (fd?.triedAt && Date.now() - (fd.triedAt as Timestamp).toMillis() < 12 * 3600_000) return;
+  await flag.set({ triedAt: Timestamp.now() }, { merge: true });
 
-  const lots = await db.collection('lots').get();
-  for (const lot of lots.docs) {
-    const snap = await db.collection('sessions').where('lotId', '==', lot.id).select('entryAt', 'dayStart').get();
+  const since = Timestamp.fromMillis(Date.now() - 8 * DAY_MS_ALL);
+  const [snap, lotsSnap, paysSnap] = await Promise.all([
+    db.collection('sessions').where('entryAt', '>=', since).select('lotId', 'entryAt', 'dayStart').get(),
+    db.collection('lots').get(),
+    db.collection('payments').where('at', '>=', since).get(),
+  ]);
+
+  const dayOf = new Map<string, number>(); // sessionId -> day start
+  const lastDay = new Map<string, number>(); // lotId -> start of its latest day
+  const todo: { ref: FirebaseFirestore.DocumentReference; start: number }[] = [];
+  for (const lot of lotsSnap.docs) {
     const rows = snap.docs
+      .filter((d) => d.data().lotId === lot.id)
       .map((d) => ({ id: d.id, ref: d.ref, e: (d.data().entryAt as Timestamp).toMillis(), ds: d.data().dayStart ? (d.data().dayStart as Timestamp).toMillis() : null }))
       .sort((a, b) => a.e - b.e);
-
-    const dayOf = new Map<string, number>();
-    const todo: { ref: FirebaseFirestore.DocumentReference; start: number }[] = [];
     let start = -Infinity; // start of the day being filled (-Infinity = none yet)
     for (const r of rows) {
       if (r.ds !== null) { start = r.ds; dayOf.set(r.id, r.ds); continue; } // already has a day (checked in after the update)
@@ -66,21 +78,23 @@ export async function migrateDays(): Promise<void> {
       dayOf.set(r.id, start);
       todo.push({ ref: r.ref, start });
     }
-    for (let i = 0; i < todo.length; i += 400) {
-      const batch = db.batch();
-      for (const t of todo.slice(i, i + 400)) batch.update(t.ref, { dayStart: Timestamp.fromMillis(t.start) });
-      await batch.commit();
-    }
-    if (start !== -Infinity && !lot.data().dayStart) await lot.ref.update({ dayStart: Timestamp.fromMillis(start) });
-
-    // payment records follow their vehicle's day
-    const pays = await db.collection('payments').where('lotId', '==', lot.id).get();
-    const fix = pays.docs.filter((p) => !p.data().dayStart && dayOf.has(p.data().sessionId));
-    for (let i = 0; i < fix.length; i += 400) {
-      const batch = db.batch();
-      for (const p of fix.slice(i, i + 400)) batch.update(p.ref, { dayStart: Timestamp.fromMillis(dayOf.get(p.data().sessionId)!) });
-      await batch.commit();
-    }
+    if (start !== -Infinity) lastDay.set(lot.id, start);
   }
-  await flag.set({ doneAt: Timestamp.now() });
+
+  for (let i = 0; i < todo.length; i += 400) {
+    const batch = db.batch();
+    for (const t of todo.slice(i, i + 400)) batch.update(t.ref, { dayStart: Timestamp.fromMillis(t.start) });
+    await batch.commit();
+  }
+  for (const lot of lotsSnap.docs) {
+    if (!lot.data().dayStart && lastDay.has(lot.id)) await lot.ref.update({ dayStart: Timestamp.fromMillis(lastDay.get(lot.id)!) });
+  }
+  // payment records follow their vehicle's day
+  const fix = paysSnap.docs.filter((p) => !p.data().dayStart && dayOf.has(p.data().sessionId));
+  for (let i = 0; i < fix.length; i += 400) {
+    const batch = db.batch();
+    for (const p of fix.slice(i, i + 400)) batch.update(p.ref, { dayStart: Timestamp.fromMillis(dayOf.get(p.data().sessionId)!) });
+    await batch.commit();
+  }
+  await flag.set({ doneAt: Timestamp.now() }, { merge: true });
 }
