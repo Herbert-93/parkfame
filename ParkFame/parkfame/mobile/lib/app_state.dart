@@ -450,7 +450,7 @@ class AppState extends ChangeNotifier {
         capturedAt: DateTime.parse(d['capturedAt'] as String),
       );
     } else if (op.type == 'pay') {
-      await api.pay(d['sessionId'] as String, at: DateTime.parse(d['at'] as String));
+      await api.pay(d['sessionId'] as String, at: DateTime.parse(d['at'] as String), amount: d['amount'] as num, clientId: op.id);
     } else {
       await api.checkOut(d['sessionId'] as String, exitAt: DateTime.parse(d['exitAt'] as String));
     }
@@ -553,29 +553,31 @@ class AppState extends ChangeNotifier {
   }
 
   /// Records the cash received for a vehicle (parked or already gone) and settles what it owed.
-  Future<PayOutcome> pay(ParkSession s) async {
+  Future<PayOutcome> pay(ParkSession s, {num? amount}) async {
     final owed = balanceOf(s);
+    final received = (amount == null || amount > owed) ? owed : amount; // never more than what is owed; less = part payment
+    final id = newClientId(); // the same id is used if it has to be re-sent, so it is never recorded twice
     if (pending.isEmpty && !s.pending) {
       try {
-        final amount = await api.pay(s.id).timeout(const Duration(seconds: 20));
+        final got = await api.pay(s.id, amount: received, clientId: id).timeout(const Duration(seconds: 20));
         await refresh();
-        return PayOutcome(amount, true);
+        return PayOutcome(got, true);
       } on OfflineException {
         // fall through: save it on the phone
       } on TimeoutException {
-        // fall through (if the server did get it, the later send is ignored as "paid in full")
+        // fall through (if the server did get it, the re-send with the same id is recognised and not recorded twice)
       }
     }
-    pending.add(PendingOp(newClientId(), 'pay', {
+    pending.add(PendingOp(id, 'pay', {
       'sessionId': s.id,
       'plate': s.plate,
       'at': DateTime.now().toUtc().toIso8601String(),
-      'amount': owed,
+      'amount': received,
     }));
     await _saveQueue();
     notifyListeners();
     await syncPending().timeout(const Duration(seconds: 25), onTimeout: () {});
-    return PayOutcome(owed, pending.isEmpty);
+    return PayOutcome(received, pending.isEmpty);
   }
 
   /// Checks a car out = the vehicle has left the parking. This is NOT linked to payment: anything still owed stays on
