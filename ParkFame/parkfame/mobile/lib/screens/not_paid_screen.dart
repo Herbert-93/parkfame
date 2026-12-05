@@ -116,6 +116,8 @@ class _NotPaidTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final st = context.read<AppState>();
+    final times = st.timesNotPaid(x.plate);
     final left = x.status == 'exited' && x.exitAt != null;
     final mins = left ? (x.minutes ?? x.exitAt!.difference(x.entryAt).inMinutes) : DateTime.now().difference(x.entryAt).inMinutes;
     return Padding(
@@ -144,6 +146,10 @@ class _NotPaidTile extends StatelessWidget {
                   ]),
                   const SizedBox(height: 8),
                   Text('${x.sizeLabel} · in ${timeText(x.entryAt)}', style: const TextStyle(color: Brand.muted, fontSize: 12)),
+                  if (times > 1) ...[
+                    const SizedBox(height: 2),
+                    Text('Not paid $times times · total ${ugx(st.owedByPlate(x.plate))}', style: const TextStyle(color: Brand.danger, fontSize: 12, fontWeight: FontWeight.w800)),
+                  ],
                   if (left) ...[
                     const SizedBox(height: 2),
                     Text('Left ${timeText(x.exitAt!)}', style: const TextStyle(color: Brand.amber, fontSize: 12, fontWeight: FontWeight.w600)),
