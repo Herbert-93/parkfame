@@ -3,6 +3,7 @@ import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { auth, db } from '../firebase';
 import { applyFixedRates, defaultRates } from '../billing';
+import { cached } from '../lib/cache';
 import { canAccessLot, isSuperAdmin, lotScope, requireAdmin, requireSuperAdmin } from '../middleware';
 import { asyncH, HttpError, logAdmin, serialize } from '../lib/util';
 
@@ -178,6 +179,7 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
   const inScope = (id: string) => !scope || scope.includes(id);
   const keep = (d: FirebaseFirestore.QueryDocumentSnapshot) => (!lotId || d.data().lotId === lotId) && inScope(d.data().lotId);
 
+  const out = await cached(`stats|${scope ? scope.join(',') : '*'}|${lotId ?? ''}`, 60_000, async () => {
   const [lotsSnap, parkedSnap, exitedSnap, entriesSnap, paymentsSnap] = await Promise.all([
     db.collection('lots').get(),
     db.collection('sessions').where('status', '==', 'parked').select('lotId').get(),
@@ -228,7 +230,7 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
   }
   const byAttendant = [...byMap.values()].sort((a, b) => b.revenue - a.revenue);
 
-  res.json({
+  return {
     parkedNow: parked.length,
     checkInsToday: entriesSnap.docs.filter(keep).length,
     checkOutsToday,
@@ -241,7 +243,9 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
       lotId: l.id, name: l.data().name, capacity: l.data().capacity,
       parked: parkedSnap.docs.filter((d) => d.data().lotId === l.id).length,
     })),
+  };
   });
+  res.json(out);
 }));
 
 // ---- activity feed --------------------------------------------------------
