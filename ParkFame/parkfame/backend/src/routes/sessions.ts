@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../firebase';
 import { applyFixedRates, stayFee } from '../billing';
 import { RateConfig, VEHICLE_SIZES, PARKING_TYPES, AppUser, ParkingType, VehicleSize } from '../types';
+import { cached, clearCache } from '../lib/cache';
 import { resolveDayStart } from '../lib/days';
 import { asyncH, HttpError, isMonthlyPlate, logAdmin, normalizePlate, serialize, sessionDto } from '../lib/util';
 import { canAccessLot, lotScope, requireSuperAdmin } from '../middleware';
@@ -53,29 +54,44 @@ function assertAccess(u: AppUser, lotId: string) {
 }
 
 // ---- list -----------------------------------------------------------------
+/** The list of vehicles that already left only goes back this many days (older ones are found with the search). */
+const LEFT_DAYS = 2;
+/** Lists are remembered until something is written (see clearCache); this is only a safety net. */
+const LIST_TTL_MS = 30 * 60_000;
+
 r.get('/', asyncH(async (req, res) => {
   const u = req.user!;
-  let q: FirebaseFirestore.Query = db.collection('sessions');
   const lotId = u.role === 'attendant' ? u.lotId : (req.query.lotId as string | undefined);
   const scope = lotScope(u);
   if (lotId && !canAccessLot(u, lotId)) throw new HttpError(403, 'You do not manage that parking lot');
-  if (lotId) q = q.where('lotId', '==', lotId);
   const status = req.query.status as string | undefined;
-  if (status === 'parked' || status === 'exited') q = q.where('status', '==', status);
-  // every vehicle that has left with money still owing (this is what the Not Paid screen needs)
-  else if (status === 'unpaid') q = q.where('status', '==', 'exited').where('unpaid', '==', true);
-  const snap = await q.select(...LIST_FIELDS).get();
   const search = normalizePlate(String(req.query.q ?? ''));
-  const items = snap.docs
-    .filter((d) => !scope || scope.includes(d.data().lotId))
-    .filter((d) => !search || (d.data().plate as string).includes(search))
-    .sort((a, b) => {
-      const ta = (a.data().exitAt ?? a.data().entryAt).toMillis();
-      const tb = (b.data().exitAt ?? b.data().entryAt).toMillis();
-      return tb - ta;
-    })
-    .slice(0, 300)
-    .map((d) => ({ ...sessionDto(d), hasPhoto: true }));
+
+  const key = `list|${scope ? scope.join(',') : '*'}|${lotId ?? ''}|${status ?? ''}|${search}`;
+  const items = await cached(key, LIST_TTL_MS, async () => {
+    let q: FirebaseFirestore.Query = db.collection('sessions');
+    if (status === 'exited' && !search) {
+      // only the latest days: reading every vehicle that ever left on every refresh is what used up the database quota
+      q = q.where('exitAt', '>=', Timestamp.fromMillis(Date.now() - LEFT_DAYS * 86400_000));
+    } else {
+      if (lotId) q = q.where('lotId', '==', lotId);
+      if (status === 'parked' || status === 'exited') q = q.where('status', '==', status);
+      // every vehicle that has left with money still owing (this is what the Not Paid screen needs)
+      else if (status === 'unpaid') q = q.where('status', '==', 'exited').where('unpaid', '==', true);
+    }
+    const snap = await q.select(...LIST_FIELDS).get();
+    return snap.docs
+      .filter((d) => !lotId || d.data().lotId === lotId)
+      .filter((d) => !scope || scope.includes(d.data().lotId))
+      .filter((d) => !search || (d.data().plate as string).includes(search))
+      .sort((a, b) => {
+        const ta = (a.data().exitAt ?? a.data().entryAt).toMillis();
+        const tb = (b.data().exitAt ?? b.data().entryAt).toMillis();
+        return tb - ta;
+      })
+      .slice(0, 300)
+      .map((d) => ({ ...sessionDto(d), hasPhoto: true }));
+  });
   res.json(items);
 }));
 
@@ -156,7 +172,7 @@ r.post('/check-in', asyncH(async (req, res) => {
       sessionId: ref.id, plate, lotId, lotName: lot.name, amount: firstFee, kind: 'check-in', at: captured, entryAt, dayStart, by: { uid: u.uid, name: u.name },
     });
   }
-  try { await batch.commit(); }
+  try { await batch.commit(); clearCache(); }
   catch (e) {
     if (sid && (e as { code?: number }).code === 6) return res.status(200).json(sessionDto(await ref.get())); // two retries raced: keep the first
     throw e;
@@ -207,6 +223,7 @@ r.patch('/:id', requireSuperAdmin, asyncH(async (req, res) => {
     upd.unpaid = q.amount - paidOf(s) > 0;
   }
   await ref.update(upd);
+  clearCache();
   await logAdmin(req.user!, `edited the record of ${s.plate}${upd.plate && upd.plate !== s.plate ? ` (now ${upd.plate})` : ''}`, { plate: (upd.plate as string) ?? s.plate, sessionId: ref.id, lotId: s.lotId, lotName: s.lotName });
   res.json({ ok: true });
 }));
@@ -217,6 +234,7 @@ r.delete('/:id', requireSuperAdmin, asyncH(async (req, res) => {
   if (!snap.exists) throw new HttpError(404, 'Not found');
   const s = snap.data()!;
   await ref.delete();
+  clearCache();
   await logAdmin(req.user!, `deleted the record of ${s.plate}`, { plate: s.plate, lotId: s.lotId, lotName: s.lotName });
   res.json({ ok: true });
 }));
@@ -280,6 +298,7 @@ r.post('/:id/check-out', asyncH(async (req, res) => {
     });
     return { ...q, paidAmount: paid, balance };
   });
+  clearCache();
   res.json(serialize(out));
 }));
 
@@ -322,6 +341,7 @@ r.post('/:id/pay', asyncH(async (req, res) => {
     });
     return { amount: owed, paidAmount: paid + owed, balance: 0 };
   });
+  clearCache();
   res.json(out);
 }));
 
