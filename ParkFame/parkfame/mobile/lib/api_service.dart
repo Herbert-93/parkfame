@@ -161,8 +161,14 @@ class ApiService {
       await _req('POST', '/api/sessions/$id/check-out', body: {if (exitAt != null) 'exitAt': exitAt.toUtc().toIso8601String()})));
 
   /// Records the cash received for a vehicle and returns the amount. `at` = when it was really received (only needed when sending late).
-  Future<num> pay(String id, {DateTime? at}) async {
-    final r = await _req('POST', '/api/sessions/$id/pay', body: {if (at != null) 'at': at.toUtc().toIso8601String()});
+  /// `amount` = how much was received (leave it out for the full balance; part of it is fine, the rest stays owing).
+  /// `clientId` makes a retry safe: the same payment is never recorded twice.
+  Future<num> pay(String id, {DateTime? at, num? amount, String? clientId}) async {
+    final r = await _req('POST', '/api/sessions/$id/pay', body: {
+      if (at != null) 'at': at.toUtc().toIso8601String(),
+      if (amount != null) 'amount': amount,
+      if (clientId != null) 'clientId': clientId,
+    });
     return (r as Map)['amount'] as num;
   }
 }
