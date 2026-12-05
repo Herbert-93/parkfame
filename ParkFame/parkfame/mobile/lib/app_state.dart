@@ -41,12 +41,18 @@ class AppState extends ChangeNotifier {
   List<ParkSession>? _parkedCache;
   List<ParkSession>? _historyCache;
   List<ParkSession>? _notPaidCache;
+  List<ParkSession>? _parkedScreenCache;
+  Map<String, int>? _timesCache; // plate -> how many of its records are still not paid
+  Map<String, num>? _owedCache; // plate -> total it still owes
 
   @override
   void notifyListeners() {
     _parkedCache = null;
     _historyCache = null;
     _notPaidCache = null;
+    _parkedScreenCache = null;
+    _timesCache = null;
+    _owedCache = null;
     super.notifyListeners();
   }
 
@@ -140,6 +146,47 @@ class AppState extends ChangeNotifier {
   }
 
   int get notPaidCount => notPaid.length;
+
+  void _buildPlateStats() {
+    final t = <String, int>{};
+    final o = <String, num>{};
+    for (final s in notPaid) {
+      final p = normPlate(s.plate);
+      t[p] = (t[p] ?? 0) + 1;
+      o[p] = (o[p] ?? 0) + balanceOf(s);
+    }
+    _timesCache = t;
+    _owedCache = o;
+  }
+
+  /// How many times this vehicle (plate) has not paid: the number of its records that are still not paid in full.
+  int timesNotPaid(String plate) {
+    if (_timesCache == null) _buildPlateStats();
+    return _timesCache![normPlate(plate)] ?? 0;
+  }
+
+  /// Everything this vehicle (plate) still owes, over all its unpaid records.
+  num owedByPlate(String plate) {
+    if (_owedCache == null) _buildPlateStats();
+    return _owedCache![normPlate(plate)] ?? 0;
+  }
+
+  /// What the Parked screen shows. Once a day (18 hours) is over, vehicles of that day that still owe money are only
+  /// shown on the Not Paid screen, which leaves the Parked screen free for the new day. Vehicles that are up to date
+  /// with their payments stay listed for as long as they are parked.
+  List<ParkSession> get parkedScreen {
+    final cached = _parkedScreenCache;
+    if (cached != null) return cached;
+    final day = currentDayStart;
+    final running = day != null && DateTime.now().isBefore(day.add(dayLength));
+    return _parkedScreenCache = parked.where((s) {
+      if (balanceOf(s) <= 0) return true;
+      return running && (s.dayStart ?? s.entryAt).isAtSameMomentAs(day!);
+    }).toList();
+  }
+
+  /// Unpaid vehicles taken off the Parked screen because their day is over (they are on the Not Paid screen).
+  int get movedToNotPaidCount => parked.length - parkedScreen.length;
 
   bool isMonthlyPlate(String plate) {
     final p = normPlate(plate);
@@ -336,6 +383,9 @@ class AppState extends ChangeNotifier {
         _parkedCache = null;
         _historyCache = null;
         _notPaidCache = null;
+        _parkedScreenCache = null;
+        _timesCache = null;
+        _owedCache = null;
         offline = false;
         error = null;
         // saving the copy for offline use happens in the background so the screen is not kept waiting
@@ -593,6 +643,10 @@ class AppState extends ChangeNotifier {
     _monthly = {};
     _parkedCache = null;
     _historyCache = null;
+    _notPaidCache = null;
+    _parkedScreenCache = null;
+    _timesCache = null;
+    _owedCache = null;
     pending = [];
     rejectedMsgs = {};
     offline = false;
