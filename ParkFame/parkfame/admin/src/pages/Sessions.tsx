@@ -47,7 +47,11 @@ export default function Sessions() {
   };
   const collect = (s: Session) => {
     const { owed } = owedOf(s, Date.now());
-    if (window.confirm(`Record ${money(owed)} cash received from ${s.plate}?`)) run(() => api(`/api/sessions/${s.id}/pay`, { method: 'POST' }));
+    const v = window.prompt(`${s.plate} owes ${money(owed)}. How much cash was received (UGX)? Part of it is fine; the rest stays owing.`, String(Math.round(owed)));
+    if (v === null) return;
+    const amount = Math.round(Number(v.replace(/[^0-9.]/g, '')));
+    if (!amount || amount <= 0) { setActErr('Enter an amount greater than zero.'); return; }
+    run(() => api(`/api/sessions/${s.id}/pay`, { method: 'POST', body: JSON.stringify({ amount: Math.min(amount, Math.round(owed)) }) }));
   };
   const del = (s: Session) => { if (window.confirm(`Delete the record of ${s.plate}? This cannot be undone.`)) run(() => api(`/api/sessions/${s.id}`, { method: 'DELETE' })); };
   const openEdit = (s: Session) => setEdit({ s, plate: s.plate, size: s.size, entry: toLocalInput(s.entryAt), ownerName: s.ownerName ?? '', ownerPhone: s.ownerPhone ?? '' });
