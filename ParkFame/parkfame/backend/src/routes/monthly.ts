@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { Timestamp } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { db } from '../firebase';
+import { cached, clearCache } from '../lib/cache';
 import { asyncH, HttpError, logAdmin, monthlyDocId, normalizePlate, serialize } from '../lib/util';
 import { canAccessLot, lotScope, requireAdmin } from '../middleware';
 
@@ -17,14 +18,16 @@ r.get('/', asyncH(async (req, res) => {
   const u = req.user!;
   const lotId = u.role === 'attendant' ? u.lotId : (req.query.lotId as string | undefined);
   if (lotId && !canAccessLot(u, lotId)) throw new HttpError(403, 'You do not manage that parking lot');
-  let q: FirebaseFirestore.Query = db.collection('monthlyPlates');
-  if (lotId) q = q.where('lotId', '==', lotId);
   const scope = lotScope(u);
-  const snap = await q.get();
-  const rows = snap.docs
-    .filter((d) => !scope || scope.includes(d.data().lotId))
-    .map((d) => serialize({ id: d.id, ...d.data() }))
-    .sort((a, b) => String(a.plate).localeCompare(String(b.plate)));
+  const rows = await cached(`monthly|${scope ? scope.join(',') : '*'}|${lotId ?? ''}`, 30 * 60_000, async () => {
+    let q: FirebaseFirestore.Query = db.collection('monthlyPlates');
+    if (lotId) q = q.where('lotId', '==', lotId);
+    const snap = await q.get();
+    return snap.docs
+      .filter((d) => !scope || scope.includes(d.data().lotId))
+      .map((d) => serialize({ id: d.id, ...d.data() }))
+      .sort((a, b) => String(a.plate).localeCompare(String(b.plate)));
+  });
   res.json(rows);
 }));
 
@@ -53,6 +56,7 @@ r.post('/', requireAdmin, asyncH(async (req, res) => {
     ...(existed ? {} : { createdAt: Timestamp.now() }),
   }, { merge: true });
   await logAdmin(u, `${existed ? 'renewed' : 'added'} monthly payer ${plate}`, { plate, lotId: b.lotId, lotName: lot.data()!.name });
+  clearCache();
   res.status(existed ? 200 : 201).json({ ok: true });
 }));
 
@@ -64,6 +68,7 @@ r.delete('/:id', requireAdmin, asyncH(async (req, res) => {
   const m = snap.data()!;
   if (!canAccessLot(req.user!, m.lotId)) throw new HttpError(403, 'You do not manage that parking lot');
   await ref.delete();
+  clearCache();
   await logAdmin(req.user!, `removed monthly payer ${m.plate}`, { plate: m.plate, lotId: m.lotId, lotName: m.lotName });
   res.json({ ok: true });
 }));
