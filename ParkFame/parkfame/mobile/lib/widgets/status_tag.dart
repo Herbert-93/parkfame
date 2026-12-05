@@ -38,15 +38,18 @@ class SessionTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final owed = context.read<AppState>().balanceOf(s);
+    final st = context.read<AppState>();
+    final owed = st.balanceOf(s);
+    final times = st.timesNotPaid(s.plate); // how many times this vehicle has not paid (records still owing)
+    final x = times > 0 ? ' ×$times' : '';
     return Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
       if (s.monthly) const StatusTag('MONTHLY', monthlyColor, icon: Icons.autorenew_rounded),
       if (owed <= 0)
         const StatusTag('PAID', Brand.accent, icon: Icons.check_circle_rounded)
       else if (s.paidAmount > 0)
-        const StatusTag('BALANCE DUE', Brand.amber, icon: Icons.hourglass_bottom_rounded)
+        StatusTag('BALANCE DUE$x', Brand.amber, icon: Icons.hourglass_bottom_rounded)
       else
-        const StatusTag('NOT PAID', Brand.danger, icon: Icons.error_outline_rounded),
+        StatusTag('NOT PAID$x', Brand.danger, icon: Icons.error_outline_rounded),
     ]);
   }
 }
