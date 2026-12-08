@@ -179,7 +179,7 @@ r.get('/stats', requireAdmin, asyncH(async (req, res) => {
   const inScope = (id: string) => !scope || scope.includes(id);
   const keep = (d: FirebaseFirestore.QueryDocumentSnapshot) => (!lotId || d.data().lotId === lotId) && inScope(d.data().lotId);
 
-  const out = await cached(`stats|${scope ? scope.join(',') : '*'}|${lotId ?? ''}`, 60_000, async () => {
+  const out = await cached(`stats|${scope ? scope.join(',') : '*'}|${lotId ?? ''}`, 30 * 60_000, async () => {
   const [lotsSnap, parkedSnap, exitedSnap, entriesSnap, paymentsSnap] = await Promise.all([
     db.collection('lots').get(),
     db.collection('sessions').where('status', '==', 'parked').select('lotId').get(),
